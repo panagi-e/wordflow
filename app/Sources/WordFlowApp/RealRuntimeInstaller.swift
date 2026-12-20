@@ -70,7 +70,11 @@ final class RealRuntimeInstaller: RuntimeInstalling {
             // venv (--frozen never re-resolves or rewrites the lock), with the
             // backend itself as a normal, non-editable install so the runtime
             // never points into the app bundle.
+            // --reinstall-package: uv would otherwise keep an installed
+            // wordflow of the same version even when only its source changed
+            // (an app update), and the runtime would run stale backend code.
             try runUV(["sync", "--frozen", "--no-dev", "--extra", "models", "--no-editable",
+                       "--reinstall-package", "wordflow",
                        "--python", venvPython(runtime).path],
                       extraEnvironment: [
                           "UV_PROJECT_ENVIRONMENT": venv(runtime).path,
@@ -81,7 +85,8 @@ final class RealRuntimeInstaller: RuntimeInstalling {
         } else {
             // A bundle built without the lock: fall back to resolving from
             // pyproject.toml (whose upper bounds keep known-breaking majors out).
-            try runUV(["pip", "install", "--python", venvPython(runtime).path, ".[models]"],
+            try runUV(["pip", "install", "--reinstall-package", "wordflow",
+                       "--python", venvPython(runtime).path, ".[models]"],
                       workingDirectory: bundledBackend,
                       step: "installing the backend")
         }

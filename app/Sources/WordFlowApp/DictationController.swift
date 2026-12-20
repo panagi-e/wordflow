@@ -42,8 +42,9 @@ final class DictationController: ObservableObject {
     /// History ids of dictations waiting in the insertion queue, by sequence, so
     /// each is marked inserted only if its own insertion really happened.
     private var dictationIDs: [Int: Int] = [:]
-    /// Outcomes of insertions performed since the last notice was shown.
-    private var insertOutcomes: [Int: InsertionOutcome] = [:]
+    /// Outcomes of insertions performed since the last notice was shown, and
+    /// whether each of those dictations is in History.
+    private var insertOutcomes: [Int: (outcome: InsertionOutcome, inHistory: Bool)] = [:]
     private let unsent = FailedRecordingStore(directory: FailedRecordingStore.defaultDirectory())
     private var resending = false
 
@@ -162,16 +163,21 @@ final class DictationController: ObservableObject {
             do {
                 let result = try await client.retranscribeLast(model: model)
                 let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else {
-                    flash("No speech found in the last recording.")
+                guard result.nothing_heard != true, !text.isEmpty else {
+                    flash("Nothing heard in the last recording. The recording is kept.")
                     return
                 }
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
                 let via = model.map { " with \($0 == "whisper" ? "Whisper" : $0)" } ?? ""
                 flash("Re-transcribed\(via) and copied to the clipboard. Paste with Cmd-V.")
-            } catch {
+            } catch let error as BackendHTTPError where error.status == 409 {
                 flash("Nothing to re-transcribe. Turn on “Keep recent audio” in Settings first.")
+            } catch let error as BackendHTTPError {
+                let reason = error.detail ?? "backend error \(error.status)"
+                flash("Could not re-transcribe: \(reason). The recording is kept.")
+            } catch {
+                flash("Could not reach the backend to re-transcribe.")
             }
         }
     }
@@ -283,7 +289,7 @@ final class DictationController: ObservableObject {
                 inFlight = max(0, inFlight - 1)
                 let message = "\(mic) sent only silence. Reconnect it, or pick another mic."
                 flash(message)
-                finishWithNotice(message)
+                finishWithNotice(withFlushedOutcomes(message))
                 return
             }
             let wavData = AudioWAV.wav(from: samples)
@@ -307,21 +313,28 @@ final class DictationController: ObservableObject {
                     if let id = result.dictation_id { dictationIDs[sequence] = id }
                     // Inserts now, or later behind an earlier dictation still in flight.
                     insertionQueue.complete(sequence, text: result.text)
-                    notice = insertionNotice(inHistory: result.dictation_id != nil)
+                    notice = insertionNotice()
                         ?? "Transcribed. It goes in after the dictation before it finishes."
                 }
             } catch {
-                // The backend never answered (down, restarting, timed out), so
-                // nothing reached History. Keep the recording on disk instead.
                 wfLog("transcribe: request failed: \(error.localizedDescription)")
                 insertionQueue.complete(sequence, text: nil)
-                notice = keepUnsent(wavData)
+                switch SendFailure.classify(error) {
+                case .unreachable:
+                    // The backend never answered (down, restarting, timed out), so
+                    // nothing reached History. Keep the recording on disk instead.
+                    notice = keepUnsent(wavData)
+                case .rejected:
+                    // The backend answered with an error. Keep the recording, but
+                    // count this as one of its few allowed attempts.
+                    notice = keepRejected(wavData)
+                }
             }
             // A slot that completed without text can flush later dictations
-            // queued behind it; their outcomes are not this notice's to report.
-            insertOutcomes.removeAll()
+            // queued behind it: report their outcomes too (clipboard, secure
+            // input) rather than dropping them.
             inFlight = max(0, inFlight - 1)
-            finishWithNotice(notice)
+            finishWithNotice(withFlushedOutcomes(notice))
         }
     }
 
@@ -358,21 +371,31 @@ final class DictationController: ObservableObject {
 
     private func performInsertion(_ text: String, sequence: Int) {
         let outcome = inserter.insert(text)
-        insertOutcomes[sequence] = outcome
-        if let id = dictationIDs.removeValue(forKey: sequence) {
+        let id = dictationIDs.removeValue(forKey: sequence)
+        insertOutcomes[sequence] = (outcome, id != nil)
+        if let id {
             let inserted = outcome == .inserted
             Task { await client.markInserted(id, inserted: inserted) }
         }
     }
 
+    /// Add the outcome of any later dictations this one flushed out of the
+    /// queue (it completed without text of its own) to its notice.
+    private func withFlushedOutcomes(_ notice: String) -> String {
+        guard let flushed = insertionNotice() else { return notice }
+        return "\(notice) The dictation after it: \(flushed)"
+    }
+
     /// The notice for the insertions just performed (one, or several flushed
     /// together in spoken order), reporting the one that most needs attention.
     /// Nil when nothing was inserted yet (still waiting on an earlier dictation).
-    /// Only says "in History" when the backend really recorded the dictation.
-    private func insertionNotice(inHistory: Bool) -> String? {
-        let outcomes = Array(insertOutcomes.values)
+    /// Only says "in History" when the backend really recorded the dictations.
+    private func insertionNotice() -> String? {
+        let recorded = Array(insertOutcomes.values)
         insertOutcomes.removeAll()
-        guard !outcomes.isEmpty else { return nil }
+        guard !recorded.isEmpty else { return nil }
+        let outcomes = recorded.map { $0.outcome }
+        let inHistory = recorded.allSatisfy { $0.inHistory }
         if outcomes.contains(.refusedSecureField) {
             let who = inserter.secureInputHolder().map { "\($0) has secure input on" }
                 ?? "an app has secure input on"
@@ -402,9 +425,26 @@ final class DictationController: ObservableObject {
         }
     }
 
+    /// Keep a recording the backend answered with an error, with that answer
+    /// counted as one attempt, so it is retried only a few times.
+    private func keepRejected(_ wav: Data) -> String {
+        do {
+            let url = try unsent.save(wav)
+            try unsent.recordRejection(url)
+            unsentCount = unsent.count
+            return "The backend reported an error. The recording is saved; send it again from the menu."
+        } catch {
+            wfLog("could not save the rejected recording: \(error.localizedDescription)")
+            return "The backend reported an error, and the recording could not be saved."
+        }
+    }
+
     /// Send recordings kept while the backend was unreachable. Each one that the
     /// backend answers for lands in History and its file is removed; the first
-    /// that still cannot be sent stops the run and keeps the rest. Called
+    /// that cannot reach the backend stops the run and keeps the rest. One the
+    /// backend answers with an error is kept with the attempt counted, and set
+    /// aside after FailedRecordingStore.maxAttempts so it is never resent in a
+    /// loop. Called
     /// automatically when the backend is ready, and from the menu (which also
     /// copies the recovered text to the clipboard).
     func resendUnsent(copyToClipboard: Bool) {
@@ -420,7 +460,9 @@ final class DictationController: ObservableObject {
             var texts: [String] = []
             var failedInHistory = 0
             var stillWaiting = 0
-            for (index, url) in files.enumerated() {
+            var rejected = 0
+            var setAside = 0
+            sending: for (index, url) in files.enumerated() {
                 guard let data = try? Data(contentsOf: url) else {
                     unsent.remove(url)
                     continue
@@ -439,8 +481,23 @@ final class DictationController: ObservableObject {
                         if !text.isEmpty { texts.append(text) }
                     }
                 } catch {
-                    stillWaiting = files.count - index
-                    break
+                    switch SendFailure.classify(error) {
+                    case .unreachable:
+                        stillWaiting = files.count - index
+                        break sending
+                    case .rejected:
+                        wfLog("resend: backend error for \(url.lastPathComponent): \(error.localizedDescription)")
+                        do {
+                            switch try unsent.recordRejection(url) {
+                            case .willRetry: rejected += 1
+                            case .setAside: setAside += 1
+                            }
+                        } catch {
+                            // Could not rename it: drop it rather than resend it forever.
+                            unsent.remove(url)
+                            setAside += 1
+                        }
+                    }
                 }
             }
             resending = false
@@ -458,6 +515,14 @@ final class DictationController: ObservableObject {
             }
             if failedInHistory > 0 {
                 parts.append("\(failedInHistory) could not be transcribed; the audio is kept in History.")
+            }
+            if rejected > 0 {
+                parts.append("\(rejected) got a backend error and will be tried again later.")
+            }
+            if setAside > 0 {
+                let noun = setAside == 1 ? "recording" : "recordings"
+                parts.append("\(setAside) \(noun) failed \(FailedRecordingStore.maxAttempts) times and "
+                             + "\(setAside == 1 ? "was" : "were") set aside in the unsent-recordings folder.")
             }
             if stillWaiting > 0 {
                 parts.append("\(stillWaiting) still waiting for the backend.")

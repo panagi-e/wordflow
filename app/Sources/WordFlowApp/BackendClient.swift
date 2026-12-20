@@ -11,6 +11,17 @@ struct BackendError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// The backend answered, but with an error status. `detail` is FastAPI's
+/// {"detail": "..."} message when the body carries one.
+struct BackendHTTPError: LocalizedError {
+    let status: Int
+    let path: String
+    let detail: String?
+    var errorDescription: String? {
+        detail ?? "The backend answered with an error (\(status)) for \(path)."
+    }
+}
+
 struct HealthStatus: Codable {
     let status: String
     let active_model: String
@@ -56,6 +67,11 @@ final class BackendClient: @unchecked Sendable {
     let baseURL: URL
     let port: Int
     private let session: URLSession
+    /// For requests that run a model (transcribe, re-transcribe, bake-off):
+    /// a long dictation on a slow model can take minutes, and a timeout there
+    /// would keep a recording the backend did receive and send it twice.
+    private let slowSession: URLSession
+    static let slowRequestTimeout: TimeInterval = 600
     private let tokenFile: URL
     private let tokenLock = NSLock()
     private var cachedToken: String?
@@ -67,6 +83,10 @@ final class BackendClient: @unchecked Sendable {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 120
         self.session = URLSession(configuration: configuration)
+        let slow = URLSessionConfiguration.ephemeral
+        slow.timeoutIntervalForRequest = Self.slowRequestTimeout
+        slow.timeoutIntervalForResource = Self.slowRequestTimeout
+        self.slowSession = URLSession(configuration: slow)
     }
 
     /// Where the backend writes its token: the data folder named in the
@@ -94,7 +114,7 @@ final class BackendClient: @unchecked Sendable {
         }
         return try await send("POST", "/transcribe", body: Payload(
             audio_base64: audioBase64, sample_rate: sampleRate,
-            target_app: targetApp, target_bundle_id: targetBundleID, locked: locked))
+            target_app: targetApp, target_bundle_id: targetBundleID, locked: locked), slow: true)
     }
 
     func markInserted(_ dictationID: Int, inserted: Bool) async {
@@ -154,14 +174,14 @@ final class BackendClient: @unchecked Sendable {
     func bakeoff(audioBase64: String, sampleRate: Int) async throws -> [BakeoffResult] {
         struct Payload: Encodable { let audio_base64: String; let sample_rate: Int }
         struct Response: Codable { let results: [BakeoffResult] }
-        let response: Response = try await send("POST", "/bakeoff", body: Payload(audio_base64: audioBase64, sample_rate: sampleRate))
+        let response: Response = try await send("POST", "/bakeoff", body: Payload(audio_base64: audioBase64, sample_rate: sampleRate), slow: true)
         return response.results
     }
 
     func accuracy(audioBase64: String, referenceText: String, sampleRate: Int) async throws -> [AccuracyScore] {
         struct Payload: Encodable { let audio_base64: String; let reference_text: String; let sample_rate: Int }
         struct Response: Codable { let scores: [AccuracyScore] }
-        let response: Response = try await send("POST", "/accuracy", body: Payload(audio_base64: audioBase64, reference_text: referenceText, sample_rate: sampleRate))
+        let response: Response = try await send("POST", "/accuracy", body: Payload(audio_base64: audioBase64, reference_text: referenceText, sample_rate: sampleRate), slow: true)
         return response.scores
     }
 
@@ -174,13 +194,13 @@ final class BackendClient: @unchecked Sendable {
     /// Re-run the most recent kept dictation's audio, optionally on another model.
     func retranscribeLast(model: String?) async throws -> RetranscribeResult {
         struct Payload: Encodable { let model: String? }
-        return try await send("POST", "/history/retranscribe-last", body: Payload(model: model))
+        return try await send("POST", "/history/retranscribe-last", body: Payload(model: model), slow: true)
     }
 
     /// Re-run one history entry's kept audio (e.g. a failed dictation).
     func retranscribe(_ id: Int, model: String?) async throws -> RetranscribeResult {
         struct Payload: Encodable { let model: String? }
-        return try await send("POST", "/history/\(id)/retranscribe", body: Payload(model: model))
+        return try await send("POST", "/history/\(id)/retranscribe", body: Payload(model: model), slow: true)
     }
 
     func keepAudio() async throws -> Bool {
@@ -219,11 +239,13 @@ final class BackendClient: @unchecked Sendable {
         return try await perform(request, path: path)
     }
 
-    private func send<T: Decodable, B: Encodable>(_ method: String, _ path: String, body: B) async throws -> T {
+    private func send<T: Decodable, B: Encodable>(_ method: String, _ path: String, body: B,
+                                                  slow: Bool = false) async throws -> T {
         var request = try makeRequest(method, path, query: [])
         request.httpBody = try JSONEncoder().encode(body)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        return try await perform(request, path: path)
+        if slow { request.timeoutInterval = Self.slowRequestTimeout }
+        return try await perform(request, path: path, slow: slow)
     }
 
     @discardableResult
@@ -234,39 +256,48 @@ final class BackendClient: @unchecked Sendable {
             request.httpBody = try JSONEncoder().encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (_, http) = try await execute(request)
+        let (data, http) = try await execute(request)
         guard (200..<300).contains(http.statusCode) else {
-            throw BackendError(message: "The backend answered with an error for \(path).")
+            throw Self.httpError(status: http.statusCode, path: path, data: data)
         }
         return true
     }
 
-    private func perform<T: Decodable>(_ request: URLRequest, path: String) async throws -> T {
-        let (data, http) = try await execute(request)
+    private func perform<T: Decodable>(_ request: URLRequest, path: String, slow: Bool = false) async throws -> T {
+        let (data, http) = try await execute(request, slow: slow)
         guard (200..<300).contains(http.statusCode) else {
-            throw BackendError(message: "The backend answered with an error for \(path).")
+            throw Self.httpError(status: http.statusCode, path: path, data: data)
         }
         return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private static func httpError(status: Int, path: String, data: Data) -> BackendHTTPError {
+        struct Detail: Decodable { let detail: String }
+        let detail = (try? JSONDecoder().decode(Detail.self, from: data))?.detail
+        return BackendHTTPError(status: status, path: path, detail: detail)
     }
 
     /// Send with the token attached. The backend writes the token file only
     /// once it starts, and a fresh data folder gets a new token, so on 401/403
     /// the file is read again and the request retried once if it changed.
-    private func execute(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    private func execute(_ request: URLRequest, slow: Bool = false) async throws -> (Data, HTTPURLResponse) {
         let sent = currentToken(reload: false)
-        let first = try await attempt(request, token: sent)
+        let first = try await attempt(request, token: sent, slow: slow)
         guard first.1.statusCode == 401 || first.1.statusCode == 403 else { return first }
         let fresh = currentToken(reload: true)
         guard let fresh, fresh != sent else { return first }
-        return try await attempt(request, token: fresh)
+        return try await attempt(request, token: fresh, slow: slow)
     }
 
-    private func attempt(_ request: URLRequest, token: String?) async throws -> (Data, HTTPURLResponse) {
+    /// Transport failures surface as URLError (SendFailure.unreachable); an
+    /// error status as BackendHTTPError and an unreadable body as DecodingError
+    /// (both SendFailure.rejected).
+    private func attempt(_ request: URLRequest, token: String?, slow: Bool) async throws -> (Data, HTTPURLResponse) {
         var request = request
         if let token {
             request.setValue(token, forHTTPHeaderField: BackendToken.header)
         }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await (slow ? slowSession : session).data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw BackendError(message: "The backend sent an unexpected response.")
         }

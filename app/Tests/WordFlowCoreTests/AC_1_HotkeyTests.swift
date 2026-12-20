@@ -2,6 +2,7 @@
 // is exercised here in full with a stubbed clock, plus the swallow/passthrough
 // rule and the default.
 
+import Foundation
 import Testing
 @testable import WordFlowCore
 
@@ -136,5 +137,61 @@ struct AC_1_HotkeyTests {
         HotkeyPreference(store: store).save(.f5)
         #expect(HotkeyPreference(store: store).restore(defaultKind: .section) == .f5)
         #expect(HotkeyPreference(store: MemoryStore()).restore(defaultKind: .section) == .section)
+    }
+
+    @Test("AC-1.5-b an upgrade that never saved a hotkey keeps Right Control")
+    func test_upgrade_without_saved_hotkey_keeps_right_control() {
+        let store = MemoryStore()
+        let pref = HotkeyPreference(store: store)
+        #expect(!pref.hasSavedChoice)
+        #expect(pref.restoreOrMigrate(defaultKind: Hotkey.appDefault, existingInstall: true) == .rightControl)
+        #expect(store.string(forKey: "hotkeyKind") == "rightControl", "saved so it sticks")
+        #expect(pref.restoreOrMigrate(defaultKind: Hotkey.appDefault, existingInstall: true) == .rightControl)
+    }
+
+    @Test("AC-1.5-c a fresh install gets Right Option, and keeps it on later launches")
+    func test_fresh_install_gets_and_keeps_default() {
+        let store = MemoryStore()
+        let pref = HotkeyPreference(store: store)
+        #expect(pref.restoreOrMigrate(defaultKind: Hotkey.appDefault, existingInstall: false) == .rightOption)
+        // The next launch finds an install (the runtime now exists); the saved
+        // default must not be mistaken for an upgrade.
+        #expect(pref.restoreOrMigrate(defaultKind: Hotkey.appDefault, existingInstall: true) == .rightOption)
+    }
+
+    @Test("AC-1.5-b a saved choice always wins over migration")
+    func test_saved_choice_wins() {
+        let store = MemoryStore()
+        HotkeyPreference(store: store).save(.f5)
+        #expect(HotkeyPreference(store: store).restoreOrMigrate(defaultKind: Hotkey.appDefault, existingInstall: true) == .f5)
+        let garbage = MemoryStore()
+        garbage.set("noSuchKey", forKey: "hotkeyKind")
+        #expect(HotkeyPreference(store: garbage).restoreOrMigrate(defaultKind: Hotkey.appDefault, existingInstall: true) == .rightControl)
+    }
+
+    @Test("a previous install is detected from the runtime, models marker or history")
+    func test_previous_install_detection() throws {
+        let fm = FileManager.default
+        func fresh() -> URL {
+            fm.temporaryDirectory.appendingPathComponent("wordflow-support-\(UUID().uuidString)")
+        }
+        let empty = fresh()
+        defer { try? fm.removeItem(at: empty) }
+        #expect(!HotkeyPreference.previousInstallExists(applicationSupport: empty))
+        // An empty data folder (as AppSetup creates) is not an install.
+        try fm.createDirectory(at: RuntimeLocation.dataDirectory(under: empty), withIntermediateDirectories: true)
+        #expect(!HotkeyPreference.previousInstallExists(applicationSupport: empty))
+
+        let withRuntime = fresh()
+        defer { try? fm.removeItem(at: withRuntime) }
+        try fm.createDirectory(at: RuntimeLocation.runtimeDirectory(under: withRuntime), withIntermediateDirectories: true)
+        #expect(HotkeyPreference.previousInstallExists(applicationSupport: withRuntime))
+
+        let withHistory = fresh()
+        defer { try? fm.removeItem(at: withHistory) }
+        let data = RuntimeLocation.dataDirectory(under: withHistory)
+        try fm.createDirectory(at: data, withIntermediateDirectories: true)
+        try Data().write(to: data.appendingPathComponent("index.sqlite"))
+        #expect(HotkeyPreference.previousInstallExists(applicationSupport: withHistory))
     }
 }

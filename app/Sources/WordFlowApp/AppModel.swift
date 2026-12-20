@@ -52,9 +52,14 @@ final class AppModel: ObservableObject {
         // Right Option by default: every Mac keyboard has it (MacBook built-in
         // keyboards have no Right Control), and as a modifier it works even while
         // another app holds macOS secure input (which suppresses character keys
-        // like § but not modifier events). A key the user saved, including Right
-        // Control from older builds, is kept. Another key can be picked in Settings.
-        let kind = HotkeyPreference(store: UserDefaults.standard).restore(defaultKind: Hotkey.appDefault)
+        // like § but not modifier events). A key the user saved is kept, and an
+        // upgrade from a build that defaulted to Right Control (saving nothing)
+        // keeps Right Control. Another key can be picked in Settings. Checked
+        // before AppSetup.ensure() creates the data folder.
+        let kind = HotkeyPreference(store: UserDefaults.standard).restoreOrMigrate(
+            defaultKind: Hotkey.appDefault,
+            existingInstall: HotkeyPreference.previousInstallExists(
+                applicationSupport: RuntimeLocation.applicationSupport()))
         self.hotkeyKind = kind
 
         let config = AppSetup.ensure()
@@ -65,16 +70,22 @@ final class AppModel: ObservableObject {
         controller.start(hotkey: kind)
         pillController.attach(to: controller)
 
+        // The health poll republishes the state every few seconds even when it
+        // has not changed, so only real changes are handled here, and kept
+        // recordings are resent only on the transition into a loaded backend.
         supervisor.$state
+            .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] state in
-                self?.backendState = state
-                if case .running(let model, let loaded) = state {
-                    self?.activeModel = model
-                    // Send any dictation kept while the backend was unreachable.
-                    if loaded, let controller = self?.controller, controller.unsentCount > 0 {
-                        controller.resendUnsent(copyToClipboard: false)
-                    }
+                guard let self else { return }
+                let wasReady = Self.isReady(self.backendState)
+                self.backendState = state
+                if case .running(let model, _) = state {
+                    self.activeModel = model
+                }
+                // Send any dictation kept while the backend was unreachable.
+                if Self.isReady(state), !wasReady, self.controller.unsentCount > 0 {
+                    self.controller.resendUnsent(copyToClipboard: false)
                 }
             }
             .store(in: &cancellables)
@@ -120,6 +131,11 @@ final class AppModel: ObservableObject {
         let runtime = RuntimeLocation.runtimeDirectory()
         return !Provisioner.needsProvisioning(runtime: runtime, marker: installer.expectedMarker())
             && modelsPresent()
+    }
+
+    nonisolated private static func isReady(_ state: BackendSupervisor.State) -> Bool {
+        if case .running(_, true) = state { return true }
+        return false
     }
 
     /// Whether the setup still to do is an update or a resume rather than a

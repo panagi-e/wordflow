@@ -47,4 +47,58 @@ struct AC_6_7_FailedRecordingTests {
         let c = try store.save(Data([3]), now: Date(timeIntervalSince1970: 3))
         #expect(store.pending().map(\.lastPathComponent) == [b, c].map(\.lastPathComponent))
     }
+
+    @Test("a rejected recording is kept with its attempt counted, then set aside")
+    func test_rejections_set_aside_after_max_attempts() throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = FailedRecordingStore(directory: dir)
+        let bytes = Data([7, 8, 9])
+        var url = try store.save(bytes)
+        #expect(store.attempts(of: url) == 0)
+
+        for attempt in 1..<FailedRecordingStore.maxAttempts {
+            guard case .willRetry(let next) = try store.recordRejection(url) else {
+                Issue.record("set aside too early")
+                return
+            }
+            url = next
+            #expect(store.attempts(of: url) == attempt)
+            #expect(store.pending().map(\.lastPathComponent) == [url.lastPathComponent])
+            #expect(try Data(contentsOf: url) == bytes)
+        }
+
+        guard case .setAside(let bad) = try store.recordRejection(url) else {
+            Issue.record("not set aside after the last allowed rejection")
+            return
+        }
+        #expect(store.count == 0, "a set-aside recording no longer counts as unsent")
+        #expect(store.setAside().map(\.lastPathComponent) == [bad.lastPathComponent])
+        #expect(bad.pathExtension == "bad")
+        #expect(try Data(contentsOf: bad) == bytes)
+    }
+
+    @Test("rejected recordings keep their place, oldest first")
+    func test_rejected_keeps_order() throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = FailedRecordingStore(directory: dir)
+        let older = try store.save(Data([1]), now: Date(timeIntervalSince1970: 1_000))
+        let newer = try store.save(Data([2]), now: Date(timeIntervalSince1970: 2_000))
+        guard case .willRetry(let retried) = try store.recordRejection(older) else {
+            Issue.record("expected a retry")
+            return
+        }
+        #expect(store.pending().map(\.lastPathComponent) == [retried, newer].map(\.lastPathComponent))
+    }
+
+    @Test("only transport failures count as unreachable")
+    func test_send_failure_classification() {
+        #expect(SendFailure.classify(URLError(.cannotConnectToHost)) == .unreachable)
+        #expect(SendFailure.classify(URLError(.timedOut)) == .unreachable)
+        let decoding = DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "bad"))
+        #expect(SendFailure.classify(decoding) == .rejected)
+        struct HTTPStatus: Error { let status: Int }
+        #expect(SendFailure.classify(HTTPStatus(status: 500)) == .rejected)
+    }
 }

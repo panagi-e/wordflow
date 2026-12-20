@@ -22,7 +22,18 @@ Planned as 0.2.0.
 
 ### Fixed
 
-- _To be filled in._
+- Unsent recordings are resent only when the backend becomes ready, not on
+  every health check; a recording the backend answers with an error is retried
+  at most three times, then set aside. Transcription requests wait up to ten
+  minutes, so a slow job is not saved and sent twice.
+- Updating the app reinstalls the bundled backend even when its version number
+  is unchanged.
+- A failed or empty dictation no longer hides the outcome (clipboard, secure
+  input) of the dictation queued behind it.
+- Upgrading from a build that defaulted to Right Control keeps Right Control as
+  the hotkey; fresh installs default to Right Option.
+- Re-transcribing from History or the menu reports a model failure or an empty
+  result, and leaves the recording kept.
 
 ## [0.1.0]
 
