@@ -1,0 +1,142 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v0.2.0 (created at the selected commit if it does not exist)"
+        required: true
+        type: string
+      draft:
+        description: "Create the release as a draft"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    name: resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - id: v
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          case "$TAG" in
+            v[0-9]*) ;;
+            *) echo "::error::tag '$TAG' must look like v1.2.3"; exit 1 ;;
+          esac
+          VERSION="${TAG#v}"
+          PRERELEASE=false
+          case "$VERSION" in *-*) PRERELEASE=true ;; esac
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "prerelease=$PRERELEASE"
+          } >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG version=$VERSION prerelease=$PRERELEASE"
+
+  build:
+    name: macOS build
+    needs: meta
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.meta.outputs.version }}
+      artifact-name: WordFlow-dmg-release
+      retention-days: 7
+
+  release:
+    name: publish GitHub Release
+    needs: [meta, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: WordFlow-dmg-release
+          path: dist
+
+      - name: Checksum and release notes
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          cd dist
+          sha256sum WordFlow.dmg > WordFlow.dmg.sha256
+          SHA="$(cut -d' ' -f1 WordFlow.dmg.sha256)"
+          cd ..
+
+          # The CHANGELOG section for this version ("## [0.2.0]" or "## 0.2.0"),
+          # if there is one.
+          CHANGES="$(awk -v v="$VERSION" '
+            /^## / { if (found) exit; h=$0; gsub(/[][]/, "", h); split(h, w, " ");
+                     if (w[2] == v) { found=1; next } }
+            found { print }
+          ' CHANGELOG.md 2>/dev/null | sed '/./,$!d' || true)"
+
+          {
+            echo "## WordFlow $TAG"
+            echo
+            if [ -n "$CHANGES" ]; then
+              echo "$CHANGES"
+              echo
+            fi
+            cat <<'EOF'
+          ### Requirements
+
+          - A Mac with Apple Silicon (M1 or later); Intel Macs are not supported.
+          - macOS 14.4 or later.
+          - A network connection on first launch only (backend setup and a one-time speech model download). After that WordFlow runs fully offline.
+
+          ### Install
+
+          This build is ad-hoc signed and **not notarised** by Apple, so macOS asks you to confirm it once.
+
+          1. Download `WordFlow.dmg` below, open it, and drag **WordFlow.app** onto the **Applications** folder.
+          2. First launch only: in Applications, right-click (or Control-click) WordFlow and choose **Open**, then **Open** again.
+             - On macOS 15 (Sequoia) and later, if there is no Open button: try to open the app once, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to the WordFlow message, and confirm.
+          3. WordFlow lives in the menu bar (no Dock icon). When asked, grant **Microphone** and **Accessibility** access (System Settings → Privacy & Security). Accessibility is what lets the hotkey and text insertion work.
+          4. Hold **Right Control** and speak; release to insert the text at the cursor. Double-tap to lock hands-free, Esc to cancel.
+
+          Because the signature is ad-hoc, macOS may ask for Microphone and Accessibility again after you install a new version. If dictation stops working after an update, remove WordFlow from the Accessibility list and add it again.
+          EOF
+            echo
+            echo "### Checksum"
+            echo
+            echo '```'
+            echo "SHA-256 (WordFlow.dmg) = $SHA"
+            echo '```'
+            echo
+            echo 'Verify with: `shasum -a 256 ~/Downloads/WordFlow.dmg`'
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.tag }}
+          name: WordFlow ${{ needs.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          body_path: release-notes.md
+          prerelease: ${{ needs.meta.outputs.prerelease == 'true' }}
+          draft: ${{ inputs.draft || false }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/WordFlow.dmg
+            dist/WordFlow.dmg.sha256

@@ -31,14 +31,16 @@ Installing WordFlow
 
 1. Drag WordFlow.app onto the Applications folder alongside it.
 2. The first time only: right-click (or Control-click) the app in Applications
-   and choose Open, then Open again in the dialogue. This is needed because the
-   app is signed locally rather than notarised.
+   and choose Open, then Open again in the dialogue. On macOS 15 (Sequoia) and
+   later, if there is no Open button, try to open the app once, then go to
+   System Settings > Privacy & Security and click Open Anyway. This is needed
+   because the app is signed locally rather than notarised by Apple.
 3. WordFlow lives in the menu bar (there is no Dock icon). On first launch it
    asks for Microphone and Accessibility access, fetches its backend, and
    downloads the speech models. It needs the network for that first run only.
-4. Hold the § key and speak. Release, and your words appear at the cursor. On a
-   keyboard without a § key, hold Right Command instead. Double-tap to lock
-   hands-free; press Esc to cancel.
+4. Hold Right Control and speak. Release, and your words appear at the cursor.
+   Double-tap to lock hands-free; press Esc to cancel. Other keys (such as §)
+   can be chosen in Settings.
 EOF
 
 if [ "$STAGE_ONLY" = "1" ]; then
@@ -48,5 +50,17 @@ fi
 
 echo "==> building $DMG"
 rm -f "$DMG"
-hdiutil create -volname "WordFlow" -srcfolder "$STAGING" -ov -format UDZO "$DMG"
+# Plain hdiutil only: no Finder/AppleScript window styling, so this runs
+# headless on CI. hdiutil now and then fails with "Resource busy" on CI
+# runners, so retry a few times before giving up (-ov overwrites a partial dmg).
+attempt=1
+until hdiutil create -volname "WordFlow" -srcfolder "$STAGING" -ov -format UDZO "$DMG"; do
+  if [ "$attempt" -ge 5 ]; then
+    echo "error: hdiutil create failed after $attempt attempts" >&2
+    exit 1
+  fi
+  echo "hdiutil create failed (attempt $attempt); retrying in $((attempt * 5))s" >&2
+  sleep $((attempt * 5))
+  attempt=$((attempt + 1))
+done
 echo "==> built $DMG"
