@@ -1,12 +1,13 @@
 # WordFlow
 
+[![CI](https://github.com/panagi-e/wordflow/actions/workflows/ci.yml/badge.svg)](https://github.com/panagi-e/wordflow/actions/workflows/ci.yml)
 ![Platform: macOS 14.4+](https://img.shields.io/badge/platform-macOS%2014.4%2B-blue)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-required-black)
-![Swift 5](https://img.shields.io/badge/Swift-5-orange)
+![Swift 6 toolchain](https://img.shields.io/badge/Swift-6-orange)
 ![Python 3.11](https://img.shields.io/badge/Python-3.11-3776ab)
-![Latest release](https://img.shields.io/github/v/release/martfo/wordflow)
+[![Latest release](https://img.shields.io/github/v/release/panagi-e/wordflow)](https://github.com/panagi-e/wordflow/releases/latest)
 ![100% local](https://img.shields.io/badge/runtime-100%25%20local-brightgreen)
-![License: GPL v3](https://img.shields.io/github/license/martfo/wordflow)
+[![License: GPL v3](https://img.shields.io/github/license/panagi-e/wordflow)](LICENSE)
 
 A fully local, Wispr Flow-style dictation utility for macOS. Hold Right Control,
 speak, release, and cleaned English text appears at the cursor of whatever app
@@ -36,7 +37,20 @@ scripts/    build_app.sh, build_dmg.sh, make_signing_cert.sh
 docs/       the manual hardware checklist
 ```
 
+## Download
+
+Get the latest **WordFlow.dmg** from the
+[Releases page](https://github.com/panagi-e/wordflow/releases/latest)
+(Apple Silicon, macOS 14.4 or later). Each release lists its SHA-256 and the
+install steps. The app is ad-hoc signed, not notarised: open it the first time
+with right-click → **Open**, or on macOS 15 and later via **System Settings →
+Privacy & Security → Open Anyway**. See [CHANGELOG.md](CHANGELOG.md) for what
+changed.
+
 ## Installing (double-click app, no terminal)
+
+To build it yourself instead (needs full Xcode 16 or later, not just the
+Command Line Tools: the app's SwiftUI macros do not build without it),
 
 ```sh
 make dmg
@@ -56,9 +70,10 @@ it to lock hands-free. Right Control is the default because, unlike a character
 key such as §, a modifier keeps working even while another app has macOS secure
 input on; § and other keys are selectable in Settings.
 
-`make dmg` signs ad-hoc by default (no certificate needed). For permissions that
-survive rebuilds without re-prompting, create a stable local identity once with
-`scripts/make_signing_cert.sh`.
+`make dmg` signs with a local `*Local Signing` identity if it finds one, and
+ad-hoc otherwise (no certificate needed; `SIGNING_IDENTITY=-` forces ad-hoc).
+For permissions that survive rebuilds without re-prompting, create a stable
+local identity once with `scripts/make_signing_cert.sh`.
 
 ## Developing
 
@@ -71,6 +86,9 @@ make run         # run from the checkout (needs: cd backend && uv sync --extra m
 make dmg         # build and package the installable app
 ```
 
+Building the app needs full Xcode 16 or later selected
+(`sudo xcode-select -s /Applications/Xcode.app`); the backend tests need only uv.
+
 `make run` points the app at the repo's backend via
 `WORDFLOW_BACKEND_PYTHON` / `WORDFLOW_BACKEND_DIR`, so it skips provisioning. The
 installed app needs none of this: on first run it provisions its own Python
@@ -78,6 +96,22 @@ backend into `~/Library/Application Support/WordFlow/runtime` from the bundled u
 binary, and downloads the models once. All user data (history, dictionary,
 config, logs) lives in `~/Library/Application Support/WordFlow/data`; copy that
 folder to carry your history and dictionary to another Mac.
+
+## Releasing
+
+CI (`.github/workflows/ci.yml`) runs `make gate` and `make dmg` on a macOS arm64
+runner for every push and pull request, and uploads the DMG as a build artifact.
+To publish a release, move the `Unreleased` notes in `CHANGELOG.md` under a
+`## [x.y.z]` heading, then push a tag:
+
+```sh
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+`.github/workflows/release.yml` builds the DMG with the version stamped from the
+tag (`WORDFLOW_VERSION=0.2.0` sets `CFBundleShortVersionString` and
+`CFBundleVersion` in the bundle; local builds keep the values in
+`app/Support/Info.plist`) and attaches it, with its SHA-256, to a GitHub Release.
 
 ## Recording the voice fixtures
 
