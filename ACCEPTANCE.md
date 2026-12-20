@@ -271,7 +271,19 @@ target words. Fixtures live in `fixtures/` and are created before the features t
   app launches and reaches onboarding. `[manual-hardware]`
 - AC-12.1-b: First run provisions the backend into Application Support using only what is
   bundled inside the app plus the one-time download, and the backend starts — proven on a
-  Mac with no Python installed (Polenta's AC-3.1-e flow). `[manual-hardware]`
+  Mac with no Python installed (Polenta's AC-3.1-e flow). `[manual-hardware]` An install
+  interrupted at any point (runtime or model download) is detected on the next launch and
+  resumed: the runtime counts as installed only when its marker matches and its interpreter
+  exists (the marker is written after the imports check passes), and the models only when
+  the post-download marker exists.
+- AC-12.1-c: The runtime marker carries the app version and a digest of the bundled backend
+  (source, pyproject.toml, uv.lock); a marker from another version or backend triggers
+  re-provisioning, so an update never keeps running the old backend.
+- AC-12.1-d: Provisioning installs exactly the bundled `uv.lock` (`uv sync --frozen --no-dev
+  --extra models --no-editable` into the runtime venv), never a fresh resolve.
+- AC-12.1-e: The model downloader works across huggingface-hub versions (no
+  `resume_download`), succeeds offline when the cache is already complete, and on failure
+  prints one plain sentence (no traceback) that the setup window shows.
 - AC-12.2-a: The pipeline spawns no external binaries: audio reaches the backend from the
   app as 16 kHz PCM, so there is no ffmpeg (or any other tool) anywhere in the path.
   Asserted by a static dependency check plus a process audit during the soak run.

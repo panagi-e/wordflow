@@ -68,7 +68,10 @@ vault (AC-10.3). FileVault provides encryption at rest.
   runtime/                 provisioned Python (per-Mac, not portable)
     python/                standalone CPython 3.11 fetched by uv
     venv/                  the backend virtualenv
-    .provisioned          marker holding runtimeVersion; written only on a complete run
+    .provisioned          marker: runtimeVersion, app version, bundled-backend digest;
+                           written only on a complete, verified run
+  .models-ready            written only after the speech models downloaded completely
+  unsent-recordings/       WAVs the backend never received, resent when it is back
   data/                    THE PORTABLE FOLDER — copy this between Macs (AC-12.5)
     index.sqlite           history and dictionary-link store (WAL)
     config.json            backend config (below)
@@ -91,8 +94,16 @@ Copied from Polenta's proven mechanism (its AC-3.1-e), adapted to the WordFlow l
 - On first run the app provisions the backend into `runtime/`: a bundled `uv` binary fetches
   a standalone CPython 3.11 into `runtime/python`, creates `runtime/venv`, and installs the
   backend package that ships inside the app bundle at `Contents/Resources/backend` with its
-  MLX extras. A `.provisioned` marker holding `runtimeVersion` is written only after a
-  complete run, so a partial install is always detected and run over.
+  MLX extras, at exactly the versions in the bundled `uv.lock` (`uv sync --frozen --no-dev
+  --extra models --no-editable` with `UV_PROJECT_ENVIRONMENT=runtime/venv`). A `.provisioned`
+  marker is written only after a complete run whose import check (backend plus fastapi,
+  uvicorn, huggingface_hub, parakeet_mlx, mlx_whisper) passed, and removed at the start of
+  every run, so a partial install is always detected and run over. Its content is
+  `provisioningMarker(appVersion:backendFingerprint:)`: `runtimeVersion`, the bundle's
+  `CFBundleShortVersionString` and a SHA-256 digest of `Contents/Resources/backend`, so an
+  app update re-provisions (AC-12.1-c). On launch the app boots the backend only when that
+  marker matches, the venv interpreter exists, and `.models-ready` exists; otherwise it shows
+  setup, and resumes it straight away when a previous install exists.
 - `RuntimeInstalling` is a protocol with `fetchPython`, `createEnvironment`,
   `installDependencies`, `verifyBackendStarts`; the real implementation shells out to the
   bundled uv, and tests inject a fake to drive every outcome without a network. `Provisioner`

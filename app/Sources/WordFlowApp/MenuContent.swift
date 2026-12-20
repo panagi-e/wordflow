@@ -12,6 +12,9 @@ struct MenuContent: View {
 
     var body: some View {
         Text(model.backendSummary)
+        if model.setup != .ready {
+            Button("Finish setting up WordFlow…") { model.showSetup() }
+        }
         if let message = controller.statusMessage {
             Text(message)
         }

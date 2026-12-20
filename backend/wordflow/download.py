@@ -40,6 +40,71 @@ def _revision_from_snapshot(path: str) -> str | None:
     return None
 
 
+class DownloadError(Exception):
+    """A download failure with a message fit to show the user as is."""
+
+
+def _looks_like_network_error(exc: BaseException) -> bool:
+    """True for "could not reach the Hub" failures, whatever HTTP stack the
+    installed huggingface_hub uses (requests in 0.x, httpx in 1.x+)."""
+    names = {type(e).__name__ for e in _chain(exc)}
+    network = {
+        "ConnectionError", "ConnectError", "ConnectTimeout", "ReadTimeout", "Timeout",
+        "TimeoutException", "NetworkError", "ProxyError", "SSLError", "NameResolutionError",
+        "MaxRetryError", "NewConnectionError", "OfflineModeIsEnabled",
+        "LocalEntryNotFoundError", "gaierror", "TimeoutError", "ConnectionRefusedError",
+        "ConnectionResetError",
+    }
+    return bool(names & network)
+
+
+def _chain(exc: BaseException):
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        yield exc
+        exc = exc.__cause__ or exc.__context__
+
+
+def _complete_local_snapshot(snapshot_download, repo: str) -> str | None:
+    """The cached snapshot for repo if it looks fully downloaded (no partial
+    blobs left behind), else None. Lets a re-run of setup succeed offline when
+    the models are already in the cache."""
+    try:
+        local = snapshot_download(repo_id=repo, local_files_only=True)
+    except Exception:  # noqa: BLE001 - not cached, or cached incompletely
+        return None
+    snapshot = Path(local)
+    if not snapshot.is_dir() or not any(snapshot.iterdir()):
+        return None
+    repo_cache = snapshot.parent.parent  # .../models--org--name
+    if any((repo_cache / "blobs").glob("*.incomplete")):
+        return None
+    return local
+
+
+def _fetch(snapshot_download, repo: str) -> str:
+    # No resume_download argument: resuming is the default, and huggingface_hub
+    # 2.x rejects the argument outright.
+    try:
+        return snapshot_download(repo_id=repo)
+    except Exception as exc:  # noqa: BLE001 - turned into a message below
+        cached = _complete_local_snapshot(snapshot_download, repo)
+        if cached is not None:
+            print(f"Could not check {repo} online; using the copy already downloaded.", flush=True)
+            return cached
+        if _looks_like_network_error(exc):
+            raise DownloadError(
+                "Could not reach Hugging Face to download the speech models. "
+                "Check the internet connection and press Try again; "
+                "the download resumes where it stopped."
+            ) from exc
+        raise DownloadError(
+            f"The speech model download failed ({type(exc).__name__}: {exc}). "
+            "Press Try again; the download resumes where it stopped."
+        ) from exc
+
+
 def download(config_path: str) -> dict[str, str]:
     config = load_config(Path(config_path))
     _lift_offline()
@@ -50,7 +115,7 @@ def download(config_path: str) -> dict[str, str]:
     for name, repo_of in REPOS.items():
         repo = repo_of(config)
         print(f"Downloading {name} ({repo})…", flush=True)
-        local = snapshot_download(repo_id=repo, resume_download=True)
+        local = _fetch(snapshot_download, repo)
         revision = _revision_from_snapshot(local)
         if revision:
             revisions[name] = revision
@@ -60,8 +125,22 @@ def download(config_path: str) -> dict[str, str]:
     return revisions
 
 
-if __name__ == "__main__":
-    if len(sys.argv) != 2:
+def main(argv: list[str]) -> int:
+    if len(argv) != 2:
         print("usage: python -m wordflow.download <path-to-config.json>", file=sys.stderr)
-        sys.exit(2)
-    download(sys.argv[1])
+        return 2
+    try:
+        download(argv[1])
+    except DownloadError as exc:
+        # One plain line, last on stderr: the app shows it as is.
+        print(str(exc), file=sys.stderr, flush=True)
+        return 1
+    except Exception as exc:  # noqa: BLE001 - never a raw traceback to the user
+        print(f"The speech model download failed ({type(exc).__name__}: {exc}).",
+              file=sys.stderr, flush=True)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

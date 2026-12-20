@@ -88,18 +88,52 @@ final class AppModel: ObservableObject {
             }
         }
 
-        // Boot the backend if it can already run; otherwise present first-run
-        // setup and boot once it finishes.
-        if BackendSupervisor.pythonExecutable() != nil {
+        // Boot the backend if it is fully set up for this app version;
+        // otherwise present setup (first run, an install that was interrupted,
+        // or an update whose backend differs) and boot once it finishes.
+        if Self.isSetUp() {
             setup = .ready
             supervisor.start()
         } else {
             setup = .needsSetup
             setupWindow.present(model: self)
+            // An interrupted setup or an app update: carry on without waiting
+            // for a click (a brand-new install still asks first).
+            if Self.hasPreviousInstall() { runSetup() }
         }
     }
 
+    /// Whether the backend can run as is. A dev run (WORDFLOW_BACKEND_PYTHON)
+    /// is trusted. Otherwise the provisioned runtime must carry the marker for
+    /// this bundle's version and backend (written only after a complete,
+    /// verified install), and the speech models must have finished downloading.
+    /// The interpreter merely existing is not enough: an interrupted install
+    /// leaves one behind.
+    static func isSetUp() -> Bool {
+        if ProcessInfo.processInfo.environment["WORDFLOW_BACKEND_PYTHON"] != nil {
+            return BackendSupervisor.pythonExecutable() != nil
+        }
+        guard let installer = RealRuntimeInstaller() else {
+            // No bundled backend to install from: run whatever is provisioned.
+            return BackendSupervisor.pythonExecutable() != nil
+        }
+        let runtime = RuntimeLocation.runtimeDirectory()
+        return !Provisioner.needsProvisioning(runtime: runtime, marker: installer.expectedMarker())
+            && modelsPresent()
+    }
+
+    /// Whether the setup still to do is an update or a resume rather than a
+    /// first run, for the setup window's wording.
+    static func hasPreviousInstall() -> Bool {
+        FileManager.default.fileExists(atPath: RuntimeLocation.runtimeDirectory().path)
+    }
+
     // MARK: - First-run setup
+
+    /// Bring the setup window back (it can be closed before setup finishes).
+    func showSetup() {
+        setupWindow.present(model: self)
+    }
 
     func runSetup() {
         guard let installer = RealRuntimeInstaller() else {
@@ -109,24 +143,31 @@ final class AppModel: ObservableObject {
         setup = .working("Starting…")
         let runtime = RuntimeLocation.runtimeDirectory()
         let configPath = self.configPath
+        let marker = installer.expectedMarker()
         Task.detached(priority: .userInitiated) {
-            let provisioner = Provisioner(runtime: runtime, installer: installer)
-            provisioner.onStep = { step in
-                Task { @MainActor in self.setup = .working(step) }
-            }
-            let result = provisioner.provision()
-            if case .failed(let message) = result {
-                await MainActor.run { self.setup = .failed(message) }
-                return
+            // Re-run the install whenever the runtime is not complete for this
+            // bundle; every step is idempotent, so an interrupted attempt resumes.
+            if Provisioner.needsProvisioning(runtime: runtime, marker: marker) {
+                let provisioner = Provisioner(runtime: runtime, installer: installer, marker: marker)
+                provisioner.onStep = { step in
+                    Task { @MainActor in self.setup = .working(step) }
+                }
+                let result = provisioner.provision()
+                if case .failed(let message) = result {
+                    await MainActor.run { self.setup = .failed(message) }
+                    return
+                }
             }
             // Fetch the speech models if they are not already in the cache.
             if !Self.modelsPresent() {
                 await MainActor.run { self.setup = .working("Downloading the speech models (about 2 GB, once)…") }
                 do {
                     try Self.downloadModels(runtime: runtime, configPath: configPath)
+                    // Only now is the download known to be complete.
+                    try? "1".write(to: RuntimeLocation.modelsMarkerFile(), atomically: true, encoding: .utf8)
                 } catch {
                     await MainActor.run {
-                        self.setup = .failed("The models could not be downloaded: \(error.localizedDescription) Check the network and try again.")
+                        self.setup = .failed(error.localizedDescription)
                     }
                     return
                 }
@@ -139,12 +180,17 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Whether the speech models are already in the Hugging Face cache.
+    /// Whether the speech models finished downloading: the marker written after
+    /// a successful download, and the model still in the Hugging Face cache. A
+    /// cache folder alone is not enough, since an interrupted download leaves
+    /// one behind; the downloader then resumes it (and succeeds offline when
+    /// the cache is already complete).
     nonisolated static func modelsPresent() -> Bool {
         let hub = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".cache/huggingface/hub", isDirectory: true)
         let parakeet = hub.appendingPathComponent("models--mlx-community--parakeet-tdt-0.6b-v2")
-        return FileManager.default.fileExists(atPath: parakeet.path)
+        return FileManager.default.fileExists(atPath: RuntimeLocation.modelsMarkerFile().path)
+            && FileManager.default.fileExists(atPath: parakeet.path)
     }
 
     nonisolated private static func downloadModels(runtime: URL, configPath: String) throws {
@@ -152,16 +198,30 @@ final class AppModel: ObservableObject {
         let process = Process()
         process.executableURL = python
         process.arguments = ["-m", "wordflow.download", configPath]
+        // No progress bars: they flood stderr, and nothing else needs them.
+        var environment = ProcessInfo.processInfo.environment
+        environment["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+        process.environment = environment
         let stderr = Pipe()
         process.standardError = stderr
-        process.standardOutput = Pipe()
+        process.standardOutput = FileHandle.nullDevice
         try process.run()
+        // Drain stderr before waiting: a full, unread pipe would block the
+        // downloader forever and setup would hang.
+        let errorData = stderr.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
-            let detail = String(data: stderr.fileHandleForReading.readDataToEndOfFile(),
-                                encoding: .utf8)?.suffix(300) ?? ""
+            // The downloader ends with one plain sentence on stderr (no
+            // traceback); show that line.
+            let output = String(data: errorData, encoding: .utf8) ?? ""
+            let lastLine = output.split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .last(where: { !$0.isEmpty }) ?? ""
+            let message = lastLine.isEmpty
+                ? "The speech models could not be downloaded. Check the internet connection and press Try again."
+                : String(lastLine.prefix(400))
             throw NSError(domain: "WordFlow", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: String(detail)])
+                          userInfo: [NSLocalizedDescriptionKey: message])
         }
     }
 
@@ -171,6 +231,11 @@ final class AppModel: ObservableObject {
     }
 
     var backendSummary: String {
+        switch setup {
+        case .needsSetup, .failed: return "Setup is not finished"
+        case .working: return "Setting up…"
+        case .ready: break
+        }
         switch backendState {
         case .starting: return "Starting the backend…"
         case .running(let model, let loaded):
