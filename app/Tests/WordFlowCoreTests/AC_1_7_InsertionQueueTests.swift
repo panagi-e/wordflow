@@ -36,3 +36,18 @@ struct AC_1_7_InsertionQueueTests {
         #expect(inserted == ["after"])
     }
 }
+
+struct AC_1_7_SequencedInsertionTests {
+    @Test("a sequenced queue reports which dictation each insertion belongs to")
+    func test_sequenced_reports_sequence() {
+        var inserted: [(Int, String)] = []
+        let queue = InsertionQueue.sequenced { sequence, text in inserted.append((sequence, text)) }
+        let a = queue.submit()
+        let b = queue.submit()
+        queue.complete(b, text: "second")
+        #expect(inserted.isEmpty)
+        queue.complete(a, text: "first")
+        #expect(inserted.map { $0.0 } == [a, b])
+        #expect(inserted.map { $0.1 } == ["first", "second"])
+    }
+}

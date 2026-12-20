@@ -114,6 +114,8 @@ def create_app(state: AppState) -> FastAPI:
             "text": outcome.text,
             "nothing_heard": outcome.nothing_heard,
             "flags": outcome.flags,
+            "failed": outcome.failed,
+            "error": outcome.error,
         }
 
     # --- History ---

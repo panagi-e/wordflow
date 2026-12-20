@@ -1,6 +1,7 @@
 """Section 6: history storage, search, retention, and audio deletion."""
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from wordflow.history import retention
 from wordflow.history import store as history
@@ -49,7 +50,7 @@ def test_ac_6_4_a_no_audio_kept_by_default(conn, data):
     did = history.create_dictation(conn, model="parakeet", raw_text="x", cleaned_text="y")
     assert history.get_dictation(conn, did)["audio_path"] is None
     # The data folder has no audio files after a normal dictation.
-    assert not any(data.audio_dir.glob("*.wav")) if data.audio_dir.exists() else True
+    assert not data.audio_dir.exists() or not any(data.audio_dir.glob("*.wav"))
 
 
 def test_ac_6_4_b_kept_audio_removed_with_entry(conn, data, tmp_path):
@@ -107,3 +108,73 @@ def test_ac_6_5_a_delete_and_clear(conn):
     cleared = history.clear_all(conn)
     assert cleared == 1
     assert history.list_dictations(conn) == []
+
+
+def test_ac_6_7_a_failed_transcription_is_kept_in_history(client, fake_engine, speech, data, conn):
+    """When the model fails, the dictation is not lost: the response says so,
+    History holds a 'failed' row, and its audio is kept even with keep-audio
+    off, so it can be re-transcribed once the model works again."""
+    def boom(samples, rate):
+        raise RuntimeError("model crashed")
+
+    working = fake_engine.transcribe
+    fake_engine.transcribe = boom
+    body = client.post("/transcribe", json={"audio_base64": speech, "target_app": "Notes"}).json()
+    assert body["failed"] is True
+    assert body["nothing_heard"] is False
+    assert "model crashed" in body["error"]
+    did = body["dictation_id"]
+    assert did is not None
+
+    row = history.get_dictation(conn, did)
+    assert row["status"] == "failed"
+    assert row["target_app"] == "Notes"
+    assert row["audio_path"] and Path(row["audio_path"]).exists()
+    listed = client.get("/history").json()
+    assert listed[0]["id"] == did and listed[0]["status"] == "failed"
+
+    # The model recovers: re-transcribing fills the row in and, because keep
+    # audio is off, drops the audio that was kept only for the failure.
+    fake_engine.transcribe = working
+    again = client.post(f"/history/{did}/retranscribe", json={}).json()
+    assert again["text"] == "Hello world"
+    row = history.get_dictation(conn, did)
+    assert row["status"] == "ok"
+    assert row["cleaned_text"] == "Hello world"
+    assert row["audio_path"] is None
+    assert not data.audio_dir.exists() or not any(data.audio_dir.glob("*.wav"))
+
+
+def test_ac_6_7_b_retranscribe_last_finds_a_failed_dictation(client, fake_engine, speech):
+    def boom(samples, rate):
+        raise RuntimeError("not loaded")
+
+    working = fake_engine.transcribe
+    fake_engine.transcribe = boom
+    did = client.post("/transcribe", json={"audio_base64": speech}).json()["dictation_id"]
+    fake_engine.transcribe = working
+    body = client.post("/history/retranscribe-last", json={}).json()
+    assert body["dictation_id"] == did
+    assert body["text"] == "Hello world"
+
+
+def test_ac_6_7_c_failed_audio_is_never_pruned(conn, tmp_path):
+    failed_audio = tmp_path / "failed.wav"
+    failed_audio.write_bytes(b"x")
+    failed_id = history.create_dictation(
+        conn, model="parakeet", raw_text="", cleaned_text="",
+        audio_path=str(failed_audio), status="failed")
+    for i in range(3):
+        f = tmp_path / f"{i}.wav"
+        f.write_bytes(b"x")
+        history.create_dictation(conn, model="parakeet", raw_text="r", cleaned_text="c",
+                                 audio_path=str(f))
+    history.prune_kept_audio(conn, 1)
+    assert failed_audio.exists()
+    assert history.get_dictation(conn, failed_id)["audio_path"] == str(failed_audio)
+
+
+def test_ac_6_7_d_successful_transcribe_reports_not_failed(client, speech):
+    body = client.post("/transcribe", json={"audio_base64": speech}).json()
+    assert body["failed"] is False and body["error"] is None
+    assert body["dictation_id"] is not None

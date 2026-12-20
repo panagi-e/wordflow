@@ -67,7 +67,13 @@ final class AppModel: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] state in
                 self?.backendState = state
-                if case .running(let model, _) = state { self?.activeModel = model }
+                if case .running(let model, let loaded) = state {
+                    self?.activeModel = model
+                    // Send any dictation kept while the backend was unreachable.
+                    if loaded, let controller = self?.controller, controller.unsentCount > 0 {
+                        controller.resendUnsent(copyToClipboard: false)
+                    }
+                }
             }
             .store(in: &cancellables)
 

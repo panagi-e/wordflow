@@ -11,10 +11,22 @@ public final class InsertionQueue {
     private var nextToInsert = 0
     private var completed = Set<Int>()
     private var texts: [Int: String] = [:]
-    private let insert: (String) -> Void
+    private let insert: (Int, String) -> Void
 
     public init(insert: @escaping (String) -> Void) {
-        self.insert = insert
+        self.insert = { _, text in insert(text) }
+    }
+
+    private init(sequencedInsert: @escaping (Int, String) -> Void) {
+        self.insert = sequencedInsert
+    }
+
+    /// As `init(insert:)`, but the closure is also told which dictation (by its
+    /// sequence number from `submit()`) is being inserted, so the caller can
+    /// record that dictation's own insertion outcome even when it is flushed
+    /// later, behind an earlier one.
+    public static func sequenced(_ insert: @escaping (Int, String) -> Void) -> InsertionQueue {
+        InsertionQueue(sequencedInsert: insert)
     }
 
     /// Reserve the next slot in spoken order; call when a dictation's audio is
@@ -36,7 +48,7 @@ public final class InsertionQueue {
     private func flush() {
         while completed.contains(nextToInsert) {
             if let text = texts[nextToInsert] {
-                insert(text)
+                insert(nextToInsert, text)
             }
             completed.remove(nextToInsert)
             texts[nextToInsert] = nil

@@ -2,7 +2,9 @@
 SQLite. Cancelled and silently-discarded dictations are never written here
 (AC-6.1-b); the caller only records completed ones. Audio is not kept unless the
 debug keep-audio toggle is on, in which case its path is stored and removed with
-the entry (AC-6.4)."""
+the entry (AC-6.4). The exception is a dictation whose transcription failed:
+it is recorded with status 'failed' and its audio kept regardless, so it can be
+re-transcribed instead of lost (AC-6.7)."""
 
 from __future__ import annotations
 
@@ -11,18 +13,22 @@ from pathlib import Path
 
 from wordflow.storage.db import utcnow
 
+STATUS_OK = "ok"
+STATUS_FAILED = "failed"
+
 
 def create_dictation(
     conn: sqlite3.Connection, *, model: str, raw_text: str, cleaned_text: str,
     target_app: str | None = None, target_bundle_id: str | None = None,
     inserted: bool = False, audio_path: str | None = None, created_at: str | None = None,
+    status: str = STATUS_OK,
 ) -> int:
     cursor = conn.execute(
         "INSERT INTO dictations(created_at, target_app, target_bundle_id, model, "
-        "raw_text, cleaned_text, char_count, inserted, audio_path) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "raw_text, cleaned_text, char_count, inserted, audio_path, status) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (created_at or utcnow(), target_app, target_bundle_id, model,
-         raw_text, cleaned_text, len(cleaned_text), 1 if inserted else 0, audio_path),
+         raw_text, cleaned_text, len(cleaned_text), 1 if inserted else 0, audio_path, status),
     )
     conn.commit()
     return cursor.lastrowid
@@ -73,9 +79,12 @@ def delete_dictation(conn: sqlite3.Connection, dictation_id: int) -> None:
 def prune_kept_audio(conn: sqlite3.Connection, keep: int) -> int:
     """Keep audio for only the most recent `keep` dictations that have it, so the
     recovery safety net does not hoard every recording. Older kept audio is
-    deleted and its path cleared. Returns how many were pruned."""
+    deleted and its path cleared. Audio of a failed dictation is never pruned:
+    it is the only copy of what was said until it is re-transcribed or deleted.
+    Returns how many were pruned."""
     rows = conn.execute(
-        "SELECT id, audio_path FROM dictations WHERE audio_path IS NOT NULL ORDER BY id DESC"
+        "SELECT id, audio_path FROM dictations WHERE audio_path IS NOT NULL "
+        "AND status != 'failed' ORDER BY id DESC"
     ).fetchall()
     pruned = 0
     for row in rows[keep:]:

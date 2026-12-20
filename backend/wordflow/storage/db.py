@@ -52,6 +52,11 @@ MIGRATIONS: list[str] = [
         transcript TEXT NOT NULL
     );
     """,
+    # 3: a dictation whose transcription failed is still recorded, marked
+    # 'failed' with its audio kept, so it can be re-transcribed rather than lost.
+    """
+    ALTER TABLE dictations ADD COLUMN status TEXT NOT NULL DEFAULT 'ok';
+    """,
 ]
 
 

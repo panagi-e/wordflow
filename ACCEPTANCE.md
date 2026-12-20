@@ -79,6 +79,11 @@ target words. Fixtures live in `fixtures/` and are created before the features t
   fillers removed and sentence structure intact.
 - AC-3.1-b: With the filler pass toggled off, fillers are retained verbatim.
 - AC-3.1-c: The filler list is editable; a word removed from the list is no longer stripped.
+- AC-3.1-d: Fillers never change meaning. Multi-word fillers ("you know", "I mean") and
+  ambiguous real words a user adds ("like", "so", "well") are stripped only as a
+  comma-delimited interjection; "Do you know where the file is?", "Let me know if you know
+  the answer", "I like it", "so that" and "well done" come out unchanged (fixture
+  `filler_kept`).
 - AC-3.2-a: The American-spelling fixture is converted by the British pass using the bundled
   map ("color" → "colour", "organize" → "organise").
 - AC-3.2-b: Words flagged only by the en_GB Hunspell dictionary are handled exactly as
@@ -160,6 +165,17 @@ target words. Fixtures live in `fixtures/` and are created before the features t
 - AC-6.5-b: "Clear all" empties the history store after a confirmation.
 - AC-6.6-a: History lives in SQLite in the app's own data folder, following Polenta's
   storage conventions and migration runner pattern.
+- AC-6.7-a: A failed dictation is never lost, and the app never claims it is safe unless it
+  is. If the model fails, `/transcribe` answers `failed: true` and History holds an entry
+  with status `failed` whose audio is kept regardless of the keep-audio setting.
+- AC-6.7-b: A failed entry can be re-transcribed (per entry, or via "Recover last
+  dictation"); success fills in its text, clears the failed status, and drops the audio
+  unless keep-audio is on. Failed entries' audio is never pruned by the keep-last-N rule.
+- AC-6.7-c: If the backend cannot be reached at all, the app keeps the recording in
+  `Application Support/WordFlow/unsent-recordings` and sends it once the backend is ready
+  (or from the menu's "Send unsent dictations"); the pill says which of these happened.
+- AC-6.7-d: When transcription succeeds but insertion does not (no field, secure input), the
+  text is in History and the dictation is marked not inserted.
 
 ## 7. Microphone selection
 

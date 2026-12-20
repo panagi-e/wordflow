@@ -20,6 +20,10 @@ struct TranscriptionResult: Codable {
     let text: String
     let nothing_heard: Bool
     let flags: [String]
+    /// True when the model failed: the dictation is in History marked failed,
+    /// with its audio kept for re-transcription. Optional for older backends.
+    let failed: Bool?
+    let error: String?
 }
 
 struct HistoryEntry: Codable, Identifiable, Hashable {
@@ -31,6 +35,10 @@ struct HistoryEntry: Codable, Identifiable, Hashable {
     let cleaned_text: String
     let inserted: Int
     let taught_entries: [String]?
+    /// "ok", or "failed" when transcription failed and the audio is kept.
+    let status: String?
+
+    var isFailed: Bool { status == "failed" }
 }
 
 struct DictionaryEntryDTO: Codable, Identifiable, Hashable {
@@ -149,6 +157,12 @@ final class BackendClient: @unchecked Sendable {
     func retranscribeLast(model: String?) async throws -> RetranscribeResult {
         struct Payload: Encodable { let model: String? }
         return try await send("POST", "/history/retranscribe-last", body: Payload(model: model))
+    }
+
+    /// Re-run one history entry's kept audio (e.g. a failed dictation).
+    func retranscribe(_ id: Int, model: String?) async throws -> RetranscribeResult {
+        struct Payload: Encodable { let model: String? }
+        return try await send("POST", "/history/\(id)/retranscribe", body: Payload(model: model))
     }
 
     func keepAudio() async throws -> Bool {

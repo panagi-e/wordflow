@@ -26,6 +26,14 @@ struct MenuContent: View {
         }
         .keyboardShortcut("d")
 
+        if controller.unsentCount > 0 {
+            Button(controller.unsentCount == 1
+                   ? "Send 1 unsent dictation (copies to clipboard)"
+                   : "Send \(controller.unsentCount) unsent dictations (copies to clipboard)") {
+                controller.resendUnsent(copyToClipboard: true)
+            }
+        }
+
         Menu("Recover last dictation") {
             Button("Re-transcribe (copies to clipboard)") { controller.reTranscribeLast(model: nil) }
             Button("Re-transcribe with Whisper") { controller.reTranscribeLast(model: "whisper") }

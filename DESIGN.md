@@ -234,7 +234,9 @@ app:
 - **Trailing newline** is always stripped from inserted text, so dictating into Terminal never
   executes it (AC-4.7). History keeps the untrimmed cleaned text.
 - Every dictation lands in History regardless of insertion outcome, so a swallowed paste is
-  recoverable (AC-4.6).
+  recoverable (AC-4.6); `inserted` is set only when the paste actually happened. A failed
+  transcription is kept as a `failed` entry with its audio, and a recording the backend never
+  received is kept by the app and resent (AC-6.7). The pill only says "in History" when it is.
 
 ## Back-to-back dictations and ordering
 
@@ -306,8 +308,11 @@ Pinned order (AC-3.5-a) — the PRD order:
 1. `punctuation` — light normalisation of the model's already-punctuated, already-capitalised
    output: trim, collapse runs of whitespace, ensure the first letter is capitalised and the
    text ends with terminal punctuation. Never rewrites words.
-2. `filler` — strips a conservative, editable list (`um`, `uh`, `er`, `erm`, and `you know` as
-   an interjection) from `fillers.txt`, preserving sentence structure (AC-3.1).
+2. `filler` — strips a conservative, editable list from `fillers.txt`, preserving sentence
+   structure and meaning (AC-3.1). Hesitation sounds (`um`, `uh`, `er`, `erm`, `hmm`) go
+   anywhere; multi-word phrases (`you know`, `I mean`) and ambiguous real words (`like`,
+   `so`, `well`, ...) go only as an interjection: at a clause start followed by a comma, or
+   after a comma followed by a comma, clause punctuation or the end (AC-3.1-d).
 3. `dictionary` — the personal-dictionary correction pass; its replacements are marked
    protected (AC-3.5-b).
 4. `british` — the em-dash-free American-to-British conversion (`convert_to_british`), skipping
@@ -347,7 +352,10 @@ Migration 1 (the P1 schema, extended through P2/P3 by append-only migrations):
 - `dictations(id INTEGER PK, created_at TEXT, target_app TEXT, target_bundle_id TEXT,
   model TEXT, raw_text TEXT, cleaned_text TEXT, char_count INTEGER, inserted INTEGER,
   audio_path TEXT)` — `raw_text` is the model output before cleanup, `cleaned_text` the final
-  inserted text (AC-6.1). `audio_path` is set only when keep-audio is on (AC-6.4-b).
+  inserted text (AC-6.1). `audio_path` is set only when keep-audio is on (AC-6.4-b), or when
+  transcription failed. Migration 3 adds `status TEXT NOT NULL DEFAULT 'ok'`: `failed`
+  marks a dictation the model could not transcribe, recorded with empty text and its audio
+  kept (never pruned) so it can be re-transcribed (AC-6.7).
 - `dictionary_entries(id INTEGER PK, canonical TEXT, hints TEXT, enabled INTEGER,
   created_at TEXT, source_dictation_id INTEGER REFERENCES dictations(id))` — mirrors
   `dictionary.txt`; the file is the source of truth and this table carries the link
@@ -357,7 +365,7 @@ Migration 1 (the P1 schema, extended through P2/P3 by append-only migrations):
   tunes them without rewriting config.json (Polenta's pattern).
 
 Only completed dictations are recorded; cancelled (Esc) and silently-discarded taps write
-nothing (AC-6.1-b). Search is a `LIKE` over `cleaned_text` and `raw_text` (AC-6.2).
+nothing (AC-6.1-b). A failed transcription is recorded as a `failed` entry, not dropped. Search is a `LIKE` over `cleaned_text` and `raw_text` (AC-6.2).
 
 ## config.json
 
@@ -390,8 +398,12 @@ and a fake engine.
 
 - `GET /health` → `{status, active_model, model_loaded, loading, queued, secure_input?}`.
 - `POST /transcribe` `{audio_base64, sample_rate, target_app, target_bundle_id, locked}` →
-  `{dictation_id, raw, text, nothing_heard}`. Runs the model then the cleanup pipeline, writes
-  history (unless `nothing_heard`), returns the text for the app to insert. FIFO worker.
+  `{dictation_id, raw, text, nothing_heard, flags, failed, error}`. Runs the model then the
+  cleanup pipeline, writes history (unless `nothing_heard`), returns the text for the app to
+  insert. FIFO worker. If the model raises, the audio is kept, a `failed` history entry is
+  written and the response carries `failed: true` plus a short `error` (AC-6.7). If the
+  request never gets an answer, the app keeps the WAV under `unsent-recordings/` and resends
+  it when the backend is ready.
 - `GET /history`, `GET /history?q=`, `GET /history/{id}`, `DELETE /history/{id}`,
   `POST /history/clear`.
 - `POST /history/{id}/correct` `{text}` → applies the edit, returns a dictionary-entry offer

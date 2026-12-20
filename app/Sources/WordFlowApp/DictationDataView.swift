@@ -45,13 +45,22 @@ struct DictationDataView: View {
                 .onSubmit { Task { await reload() } }
             List(history) { entry in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.cleaned_text).lineLimit(3)
+                    if entry.isFailed {
+                        Text("Transcription failed. The recording is kept: re-transcribe it.")
+                            .lineLimit(3).foregroundStyle(.orange)
+                    } else {
+                        Text(entry.cleaned_text).lineLimit(3)
+                    }
                     HStack(spacing: 8) {
                         Text(entry.target_app ?? "Unknown app").font(.caption).foregroundStyle(.secondary)
                         Text(entry.model).font(.caption).foregroundStyle(.secondary)
                         Spacer()
-                        Button("Copy") { copy(entry.cleaned_text) }
-                        Button("Correct") { correct(entry) }
+                        if entry.isFailed {
+                            Button("Re-transcribe") { retranscribe(entry) }
+                        } else {
+                            Button("Copy") { copy(entry.cleaned_text) }
+                            Button("Correct") { correct(entry) }
+                        }
                         Button("Delete") { Task { try? await model.client.deleteHistory(entry.id); await reload() } }
                     }
                     .buttonStyle(.link)
@@ -61,6 +70,18 @@ struct DictationDataView: View {
         }
         .frame(minWidth: 320)
         .padding(8)
+    }
+
+    /// Re-run a failed dictation's kept audio; on success the entry fills in
+    /// with its text (and the text is copied, ready to paste).
+    private func retranscribe(_ entry: HistoryEntry) {
+        Task {
+            if let result = try? await model.client.retranscribe(entry.id, model: nil) {
+                let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { copy(text) }
+            }
+            await reload()
+        }
     }
 
     private func correct(_ entry: HistoryEntry) {

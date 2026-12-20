@@ -75,7 +75,9 @@ macOS 14.4+, Apple Silicon (same as Polenta).
 - If no text field has focus, the transcript is placed on the clipboard and the pill says so.
 - Inserted text never carries a trailing newline, so dictating into a terminal never
   executes the text.
-- Every dictation also lands in History, so a swallowed paste is never lost.
+- Every dictation also lands in History, so a swallowed paste is never lost. A dictation
+  whose transcription fails is kept too (as a failed entry with its audio, or, if the backend
+  is unreachable, as an unsent recording the app sends later), so it can be re-transcribed.
 
 ## Speech-to-text
 
@@ -111,7 +113,9 @@ is inserted — but carry no latency guarantee.
 Applied in order, each pass individually toggleable in settings:
 
 1. Model punctuation and capitalisation (native to both models).
-2. Filler-word strip: um, uh, er, "you know" as an interjection — conservative list, editable.
+2. Filler-word strip: hesitation sounds (um, uh, er, hmm) anywhere; "you know", "I mean" and
+   any other phrase or real word in the list only as a comma-delimited interjection, never
+   mid-sentence ("Do you know where…" is untouched). Conservative list, editable.
 3. **Personal dictionary pass** (below). Words the dictionary corrects are protected from
    all later passes, so a taught spelling ("Center Parcs") is never re-corrected by the
    British pass.

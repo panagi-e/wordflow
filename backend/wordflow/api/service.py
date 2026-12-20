@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 
 from wordflow.asr.audio import decode_wav_base64, looks_silent
 from wordflow.asr.manager import ModelManager
-from wordflow.cleanup.pipeline import Pipeline
+from wordflow.cleanup.pipeline import CleanupResult, Pipeline
 from wordflow.cleanup.stages import CleanupContext
 from wordflow.config import Config
 from wordflow.dictionary.store import read_entries
@@ -30,6 +31,10 @@ class DictationOutcome:
     text: str
     nothing_heard: bool
     flags: list[str]
+    # True when the model could not transcribe: the dictation is in History
+    # marked 'failed' with its audio kept, ready to re-transcribe (AC-6.7).
+    failed: bool = False
+    error: str | None = None
 
 
 def _read_fillers(data: DataFolder) -> list[str]:
@@ -70,12 +75,33 @@ def run_dictation(
     if looks_silent(samples, rate):
         return DictationOutcome(None, "", "", nothing_heard=True, flags=[])
 
-    raw = manager.transcribe(samples, rate).strip()
+    try:
+        raw = manager.transcribe(samples, rate).strip()
+    except Exception as exc:  # noqa: BLE001 - any engine failure must not lose the audio
+        # The model failed (not loaded, out of memory, a crash in MLX). Keep the
+        # audio whatever the keep-audio setting, and record a 'failed' history
+        # row pointing at it, so the dictation can be re-transcribed later.
+        log.exception("transcription failed; keeping the audio for re-transcription")
+        audio_path = _persist_audio(data, audio_base64)
+        dictation_id = history.create_dictation(
+            conn, model=manager.active_model, raw_text="", cleaned_text="",
+            target_app=target_app, target_bundle_id=target_bundle_id,
+            audio_path=audio_path, status=history.STATUS_FAILED,
+        )
+        return DictationOutcome(
+            dictation_id=dictation_id, raw="", text="", nothing_heard=False, flags=[],
+            failed=True, error=f"{type(exc).__name__}: {exc}"[:300],
+        )
     if not raw:
         # The model heard nothing recognisable (a cough, a stray noise).
         return DictationOutcome(None, "", "", nothing_heard=True, flags=[])
 
-    result = pipeline.run(raw, build_context(data))
+    try:
+        result = pipeline.run(raw, build_context(data))
+    except Exception:  # noqa: BLE001 - e.g. an unreadable dictionary file
+        # Never lose a good transcript to a cleanup problem: record the raw text.
+        log.exception("cleanup failed; using the raw transcript")
+        result = CleanupResult(text=raw, raw=raw)
     keep_audio = bool(settings_store.get(conn, "keep_audio", config.keep_audio))
     audio_path = None
     if keep_audio:
@@ -106,10 +132,20 @@ def retranscribe(
     raw = manager.transcribe_on(name, samples, rate).strip()
     result = pipeline.run(raw, build_context(data))
     conn.execute(
-        "UPDATE dictations SET raw_text = ?, cleaned_text = ?, char_count = ?, model = ? WHERE id = ?",
-        (raw, result.text, len(result.text), name, row["id"]),
+        "UPDATE dictations SET raw_text = ?, cleaned_text = ?, char_count = ?, model = ?, "
+        "status = ? WHERE id = ?",
+        (raw, result.text, len(result.text), name, history.STATUS_OK, row["id"]),
     )
     conn.commit()
+    if row.get("status") == history.STATUS_FAILED:
+        # The audio was kept only because the first attempt failed. Now that the
+        # text is safe, drop it unless the user opted in to keeping audio.
+        if not bool(settings_store.get(conn, "keep_audio", False)):
+            Path(row["audio_path"]).unlink(missing_ok=True)
+            conn.execute("UPDATE dictations SET audio_path = NULL WHERE id = ?", (row["id"],))
+            conn.commit()
+        else:
+            history.prune_kept_audio(conn, KEEP_AUDIO_LAST)
     return DictationOutcome(
         dictation_id=row["id"], raw=raw, text=result.text,
         nothing_heard=not raw, flags=result.flags,
