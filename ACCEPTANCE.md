@@ -15,13 +15,13 @@ target words. Fixtures live in `fixtures/` and are created before the features t
 
 ## 1. Hotkey and capture
 
-- AC-1.1-a: With the app running, holding the default § key starts audio capture and shows
-  the floating pill. Instrumented timing (key event → pill visible) asserts ≤ 150 ms in the
+- AC-1.1-a: With the app running, holding the default Right Option key starts audio capture
+  and shows the floating pill. Instrumented timing (key event → pill visible) asserts ≤ 150 ms in the
   pipeline tier; the manual checklist only confirms it feels instant. `[manual-hardware]`
 - AC-1.1-b: Releasing the key stops capture and hands the audio to transcription; text is
   inserted without further interaction. `[manual-hardware]`
-- AC-1.1-c: While dictation is active, § never types a character — held, tapped, or
-  auto-repeating. Pausing dictation from the menu bar or quitting the app returns § to
+- AC-1.1-c: With § chosen as the hotkey, while dictation is active § never types a
+  character — held, tapped, or auto-repeating. Pausing dictation from the menu bar or quitting the app returns § to
   normal typing immediately; because the key is swallowed by the app's own event tap, a
   crash returns it automatically too. `[manual-hardware]`
 - AC-1.1-d: § pressed together with a modifier (⇧§, ⌥§, ⌘§) passes through to the frontmost
@@ -34,10 +34,15 @@ target words. Fixtures live in `fixtures/` and are created before the features t
   insertion.
 - AC-1.4-a: Pressing Esc while recording (held or locked) cancels: capture stops, nothing is
   transcribed or inserted, no history entry is written, and the pill disappears.
-- AC-1.5-a: The hotkey can be changed in Settings to Right ⌘ (and other supported keys); the
-  change takes effect immediately without an app restart.
-- AC-1.5-b: The chosen hotkey persists across app restarts.
-- AC-1.5-c: On a keyboard layout without a § key (ANSI), the default hotkey is Right ⌘.
+- AC-1.5-a: The hotkey can be changed in Settings to Right Control, Right ⌘ (and other
+  supported keys); the change takes effect immediately without an app restart.
+- AC-1.5-b: The chosen hotkey persists across app restarts and updates; a Right Control
+  choice saved by an older build is kept.
+- AC-1.5-c: The default hotkey is Right Option, a modifier present on every Mac keyboard
+  (including MacBook built-in keyboards, which have no Right Control).
+- AC-1.5-d: Pressing any other key while a modifier hotkey is held cancels that capture
+  (like Esc), so ⌥-typed characters and shortcuts never start a dictation.
+  `[manual-hardware]`
 - AC-1.6-a: The pill distinguishes a stream-starting state from a listening state, and
   switches to listening only once audio samples are actually flowing from the device.
 - AC-1.6-b: Speech begun the moment the pill shows listening is captured in full — the
@@ -79,6 +84,11 @@ target words. Fixtures live in `fixtures/` and are created before the features t
   fillers removed and sentence structure intact.
 - AC-3.1-b: With the filler pass toggled off, fillers are retained verbatim.
 - AC-3.1-c: The filler list is editable; a word removed from the list is no longer stripped.
+- AC-3.1-d: Fillers never change meaning. Multi-word fillers ("you know", "I mean") and
+  ambiguous real words a user adds ("like", "so", "well") are stripped only as a
+  comma-delimited interjection; "Do you know where the file is?", "Let me know if you know
+  the answer", "I like it", "so that" and "well done" come out unchanged (fixture
+  `filler_kept`).
 - AC-3.2-a: The American-spelling fixture is converted by the British pass using the bundled
   map ("color" → "colour", "organize" → "organise").
 - AC-3.2-b: Words flagged only by the en_GB Hunspell dictionary are handled exactly as
@@ -160,6 +170,17 @@ target words. Fixtures live in `fixtures/` and are created before the features t
 - AC-6.5-b: "Clear all" empties the history store after a confirmation.
 - AC-6.6-a: History lives in SQLite in the app's own data folder, following Polenta's
   storage conventions and migration runner pattern.
+- AC-6.7-a: A failed dictation is never lost, and the app never claims it is safe unless it
+  is. If the model fails, `/transcribe` answers `failed: true` and History holds an entry
+  with status `failed` whose audio is kept regardless of the keep-audio setting.
+- AC-6.7-b: A failed entry can be re-transcribed (per entry, or via "Recover last
+  dictation"); success fills in its text, clears the failed status, and drops the audio
+  unless keep-audio is on. Failed entries' audio is never pruned by the keep-last-N rule.
+- AC-6.7-c: If the backend cannot be reached at all, the app keeps the recording in
+  `Application Support/WordFlow/unsent-recordings` and sends it once the backend is ready
+  (or from the menu's "Send unsent dictations"); the pill says which of these happened.
+- AC-6.7-d: When transcription succeeds but insertion does not (no field, secure input), the
+  text is in History and the dictation is marked not inserted.
 
 ## 7. Microphone selection
 
@@ -250,7 +271,19 @@ target words. Fixtures live in `fixtures/` and are created before the features t
   app launches and reaches onboarding. `[manual-hardware]`
 - AC-12.1-b: First run provisions the backend into Application Support using only what is
   bundled inside the app plus the one-time download, and the backend starts — proven on a
-  Mac with no Python installed (Polenta's AC-3.1-e flow). `[manual-hardware]`
+  Mac with no Python installed (Polenta's AC-3.1-e flow). `[manual-hardware]` An install
+  interrupted at any point (runtime or model download) is detected on the next launch and
+  resumed: the runtime counts as installed only when its marker matches and its interpreter
+  exists (the marker is written after the imports check passes), and the models only when
+  the post-download marker exists.
+- AC-12.1-c: The runtime marker carries the app version and a digest of the bundled backend
+  (source, pyproject.toml, uv.lock); a marker from another version or backend triggers
+  re-provisioning, so an update never keeps running the old backend.
+- AC-12.1-d: Provisioning installs exactly the bundled `uv.lock` (`uv sync --frozen --no-dev
+  --extra models --no-editable` into the runtime venv), never a fresh resolve.
+- AC-12.1-e: The model downloader works across huggingface-hub versions (no
+  `resume_download`), succeeds offline when the cache is already complete, and on failure
+  prints one plain sentence (no traceback) that the setup window shows.
 - AC-12.2-a: The pipeline spawns no external binaries: audio reaches the backend from the
   app as 16 kHz PCM, so there is no ffmpeg (or any other tool) anywhere in the path.
   Asserted by a static dependency check plus a process audit during the soak run.

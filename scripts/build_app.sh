@@ -61,7 +61,7 @@ echo "==> bundling the backend for first-run provisioning"
 mkdir -p "$RES/backend"
 rsync -a --delete \
   --exclude '.venv' --exclude '__pycache__' --exclude '.pytest_cache' --exclude 'tests' \
-  "$ROOT/backend/pyproject.toml" "$ROOT/backend/wordflow" "$RES/backend/"
+  "$ROOT/backend/pyproject.toml" "$ROOT/backend/uv.lock" "$ROOT/backend/wordflow" "$RES/backend/"
 if command -v uv >/dev/null 2>&1; then
   cp "$(command -v uv)" "$RES/uv"
   chmod 755 "$RES/uv"

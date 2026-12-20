@@ -9,7 +9,7 @@
 ![100% local](https://img.shields.io/badge/runtime-100%25%20local-brightgreen)
 [![License: GPL v3](https://img.shields.io/github/license/panagi-e/wordflow)](LICENSE)
 
-A fully local, Wispr Flow-style dictation utility for macOS. Hold Right Control,
+A fully local, Wispr Flow-style dictation utility for macOS. Hold Right Option,
 speak, release, and cleaned English text appears at the cursor of whatever app
 you are in, in under two seconds. Nothing leaves the machine. WordFlow is the
 sibling of Polenta Meeting Notes: same architecture, same British-English
@@ -65,10 +65,14 @@ On first launch the app provisions its own Python backend into
 system Python needed) and, if the speech models are not already in the Hugging
 Face cache, downloads them once. After that it runs fully offline. Grant
 **Microphone** and **Accessibility** when asked (Accessibility is what lets the
-hotkey and text insertion work). Then hold **Right Control** and speak; double-tap
-it to lock hands-free. Right Control is the default because, unlike a character
-key such as §, a modifier keeps working even while another app has macOS secure
-input on; § and other keys are selectable in Settings.
+hotkey and text insertion work). Then hold **Right Option** (⌥, right of the space bar) and
+speak; double-tap it to lock hands-free. Right Option is the default because
+every Mac keyboard has it (MacBook built-in keyboards have no Right Control),
+and, unlike a character key such as §, a modifier keeps working even while
+another app has macOS secure input on. Pressing another key while holding it
+(⌥3 for #, say) counts as a shortcut and cancels the dictation. Right Control,
+Right Command, fn, § and F5 are selectable in Settings; a key you already chose
+is kept.
 
 `make dmg` signs with a local `*Local Signing` identity if it finds one, and
 ad-hoc otherwise (no certificate needed; `SIGNING_IDENTITY=-` forces ad-hoc).

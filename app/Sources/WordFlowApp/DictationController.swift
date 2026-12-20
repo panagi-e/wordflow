@@ -25,6 +25,8 @@ final class DictationController: ObservableObject {
     @Published private(set) var level: Float = 0
     @Published private(set) var needsAccessibility = false
     @Published private(set) var hotkeyActive = false
+    /// Recordings that never reached the backend, kept on disk to send again.
+    @Published private(set) var unsentCount = 0
 
     var isRecording: Bool { pill == .starting || pill == .listening || pill == .locked }
 
@@ -34,9 +36,16 @@ final class DictationController: ObservableObject {
     private let inserter = TextInserter()
     private let client: BackendClient
     private let microphones: MicrophoneListModel
-    private lazy var insertionQueue = InsertionQueue { [weak self] text in
-        self?.performInsertion(text)
+    private lazy var insertionQueue = InsertionQueue.sequenced { [weak self] sequence, text in
+        self?.performInsertion(text, sequence: sequence)
     }
+    /// History ids of dictations waiting in the insertion queue, by sequence, so
+    /// each is marked inserted only if its own insertion really happened.
+    private var dictationIDs: [Int: Int] = [:]
+    /// Outcomes of insertions performed since the last notice was shown.
+    private var insertOutcomes: [Int: InsertionOutcome] = [:]
+    private let unsent = FailedRecordingStore(directory: FailedRecordingStore.defaultDirectory())
+    private var resending = false
 
     private var pendingTapTick: DispatchWorkItem?
     private var wasLockedAtStop = false
@@ -45,9 +54,8 @@ final class DictationController: ObservableObject {
     private var noticeHide: DispatchWorkItem?
     private var micReadyTimeout: DispatchWorkItem?
     private let micReadyTimeoutSeconds: TimeInterval = 3
-    private var lastInsertNotice: String?
     private var accessibilityPoll: Timer?
-    private var hotkey: HotkeyKind = .rightControl
+    private var hotkey: HotkeyKind = Hotkey.appDefault
     private var cancellables = Set<AnyCancellable>()
 
     init(client: BackendClient, microphones: MicrophoneListModel) {
@@ -55,6 +63,7 @@ final class DictationController: ObservableObject {
         self.microphones = microphones
         monitor.onEvent = { [weak self] event in self?.feed(event) }
         monitor.isRecording = { [weak self] in self?.isRecording ?? false }
+        unsentCount = unsent.count
     }
 
     // MARK: - Lifecycle
@@ -113,7 +122,7 @@ final class DictationController: ObservableObject {
     /// flag it, optionally trigger the system grant dialog, and poll so the
     /// hotkey turns on by itself the moment the user flips the switch.
     private func ensureHotkeyEnabled(promptIfNeeded: Bool) {
-        // A modifier hotkey (e.g. Right Control) is delivered to the tap even
+        // A modifier hotkey (e.g. Right Option) is delivered to the tap even
         // while another app holds secure input, so this works where a character
         // key like § would be suppressed. The tap needs Accessibility.
         let trusted = Accessibility.isTrusted
@@ -277,27 +286,40 @@ final class DictationController: ObservableObject {
                 finishWithNotice(message)
                 return
             }
-            let wav = AudioWAV.wav(from: samples).base64EncodedString()
+            let wavData = AudioWAV.wav(from: samples)
             var notice = "Nothing heard."
             do {
                 let result = try await client.transcribe(
-                    audioBase64: wav, sampleRate: AudioWAV.targetSampleRate,
+                    audioBase64: wavData.base64EncodedString(), sampleRate: AudioWAV.targetSampleRate,
                     targetApp: target.app, targetBundleID: target.bundleID, locked: locked)
-                if result.nothing_heard {
+                if result.failed == true {
+                    // The backend could not transcribe, but it kept the audio in
+                    // a History entry marked failed (AC-6.7).
+                    insertionQueue.complete(sequence, text: nil)
+                    wfLog("transcribe: backend reported a failure: \(result.error ?? "unknown")")
+                    notice = result.dictation_id != nil
+                        ? "Could not transcribe. The recording is kept in History: use Recover last dictation to try again."
+                        : "Could not transcribe this dictation."
+                } else if result.nothing_heard {
                     insertionQueue.complete(sequence, text: nil)
                     notice = "Nothing heard."
                 } else {
-                    lastInsertNotice = nil
-                    insertionQueue.complete(sequence, text: result.text)  // inserts, sets lastInsertNotice
-                    notice = lastInsertNotice ?? "Inserted"
-                    if let id = result.dictation_id {
-                        Task { await client.markInserted(id, inserted: true) }
-                    }
+                    if let id = result.dictation_id { dictationIDs[sequence] = id }
+                    // Inserts now, or later behind an earlier dictation still in flight.
+                    insertionQueue.complete(sequence, text: result.text)
+                    notice = insertionNotice(inHistory: result.dictation_id != nil)
+                        ?? "Transcribed. It goes in after the dictation before it finishes."
                 }
             } catch {
+                // The backend never answered (down, restarting, timed out), so
+                // nothing reached History. Keep the recording on disk instead.
+                wfLog("transcribe: request failed: \(error.localizedDescription)")
                 insertionQueue.complete(sequence, text: nil)
-                notice = "Could not transcribe. It is safe in History if the backend recovers."
+                notice = keepUnsent(wavData)
             }
+            // A slot that completed without text can flush later dictations
+            // queued behind it; their outcomes are not this notice's to report.
+            insertOutcomes.removeAll()
             inFlight = max(0, inFlight - 1)
             finishWithNotice(notice)
         }
@@ -334,16 +356,113 @@ final class DictationController: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
     }
 
-    private func performInsertion(_ text: String) {
+    private func performInsertion(_ text: String, sequence: Int) {
         let outcome = inserter.insert(text)
-        switch outcome {
-        case .inserted: lastInsertNotice = "Inserted"
-        case .clipboard: lastInsertNotice = "No text field focused, so it is on the clipboard."
-        case .refusedSecureField:
+        insertOutcomes[sequence] = outcome
+        if let id = dictationIDs.removeValue(forKey: sequence) {
+            let inserted = outcome == .inserted
+            Task { await client.markInserted(id, inserted: inserted) }
+        }
+    }
+
+    /// The notice for the insertions just performed (one, or several flushed
+    /// together in spoken order), reporting the one that most needs attention.
+    /// Nil when nothing was inserted yet (still waiting on an earlier dictation).
+    /// Only says "in History" when the backend really recorded the dictation.
+    private func insertionNotice(inHistory: Bool) -> String? {
+        let outcomes = Array(insertOutcomes.values)
+        insertOutcomes.removeAll()
+        guard !outcomes.isEmpty else { return nil }
+        if outcomes.contains(.refusedSecureField) {
             let who = inserter.secureInputHolder().map { "\($0) has secure input on" }
                 ?? "an app has secure input on"
-            lastInsertNotice = "Blocked: \(who), which also disables the hotkey. Quit that app or use another field. Text is in History."
-        case .nothing: lastInsertNotice = nil
+            let saved = inHistory ? " The text is in History." : ""
+            return "Blocked: \(who), which also disables the hotkey. Quit that app or use another field.\(saved)"
+        }
+        if outcomes.contains(.clipboard) {
+            let saved = inHistory ? " (and in History)" : ""
+            return "No text field focused, so it is on the clipboard\(saved)."
+        }
+        if outcomes.contains(.inserted) { return "Inserted" }
+        return "Nothing to insert."
+    }
+
+    // MARK: - Unsent recordings
+
+    /// Keep a recording the backend never received, and say exactly what
+    /// happened to it.
+    private func keepUnsent(_ wav: Data) -> String {
+        do {
+            try unsent.save(wav)
+            unsentCount = unsent.count
+            return "Could not reach the backend. The recording is saved and will be sent when the backend is back."
+        } catch {
+            wfLog("could not save the unsent recording: \(error.localizedDescription)")
+            return "Could not reach the backend, and the recording could not be saved."
+        }
+    }
+
+    /// Send recordings kept while the backend was unreachable. Each one that the
+    /// backend answers for lands in History and its file is removed; the first
+    /// that still cannot be sent stops the run and keeps the rest. Called
+    /// automatically when the backend is ready, and from the menu (which also
+    /// copies the recovered text to the clipboard).
+    func resendUnsent(copyToClipboard: Bool) {
+        guard !resending else { return }
+        let files = unsent.pending()
+        unsentCount = files.count
+        guard !files.isEmpty else {
+            if copyToClipboard { flash("There are no unsent dictations.") }
+            return
+        }
+        resending = true
+        Task {
+            var texts: [String] = []
+            var failedInHistory = 0
+            var stillWaiting = 0
+            for (index, url) in files.enumerated() {
+                guard let data = try? Data(contentsOf: url) else {
+                    unsent.remove(url)
+                    continue
+                }
+                do {
+                    let result = try await client.transcribe(
+                        audioBase64: data.base64EncodedString(), sampleRate: AudioWAV.targetSampleRate,
+                        targetApp: nil, targetBundleID: nil, locked: false)
+                    // The backend has it now: in History as text, or as a failed
+                    // entry with the audio kept. Either way the local copy can go.
+                    unsent.remove(url)
+                    if result.failed == true {
+                        failedInHistory += 1
+                    } else if !result.nothing_heard {
+                        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !text.isEmpty { texts.append(text) }
+                    }
+                } catch {
+                    stillWaiting = files.count - index
+                    break
+                }
+            }
+            resending = false
+            unsentCount = unsent.count
+            var parts: [String] = []
+            if !texts.isEmpty {
+                let noun = texts.count == 1 ? "dictation" : "dictations"
+                if copyToClipboard {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(texts.joined(separator: " "), forType: .string)
+                    parts.append("Recovered \(texts.count) unsent \(noun) into History and copied to the clipboard.")
+                } else {
+                    parts.append("Recovered \(texts.count) unsent \(noun) into History.")
+                }
+            }
+            if failedInHistory > 0 {
+                parts.append("\(failedInHistory) could not be transcribed; the audio is kept in History.")
+            }
+            if stillWaiting > 0 {
+                parts.append("\(stillWaiting) still waiting for the backend.")
+            }
+            if !parts.isEmpty { flash(parts.joined(separator: " ")) }
         }
     }
 
