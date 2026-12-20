@@ -112,7 +112,7 @@ jobs:
           2. First launch only: in Applications, right-click (or Control-click) WordFlow and choose **Open**, then **Open** again.
              - On macOS 15 (Sequoia) and later, if there is no Open button: try to open the app once, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to the WordFlow message, and confirm.
           3. WordFlow lives in the menu bar (no Dock icon). When asked, grant **Microphone** and **Accessibility** access (System Settings → Privacy & Security). Accessibility is what lets the hotkey and text insertion work.
-          4. Hold **Right Control** and speak; release to insert the text at the cursor. Double-tap to lock hands-free, Esc to cancel.
+          4. Hold **Right Option (⌥)** and speak; release to insert the text at the cursor. Double-tap to lock hands-free, Esc to cancel.
 
           Because the signature is ad-hoc, macOS may ask for Microphone and Accessibility again after you install a new version. If dictation stops working after an update, remove WordFlow from the Accessibility list and add it again.
           EOF

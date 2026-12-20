@@ -38,7 +38,7 @@ Installing WordFlow
 3. WordFlow lives in the menu bar (there is no Dock icon). On first launch it
    asks for Microphone and Accessibility access, fetches its backend, and
    downloads the speech models. It needs the network for that first run only.
-4. Hold Right Control and speak. Release, and your words appear at the cursor.
+4. Hold Right Option (the ⌥ key right of the space bar) and speak. Release, and your words appear at the cursor.
    Double-tap to lock hands-free; press Esc to cancel. Other keys (such as §)
    can be chosen in Settings.
 EOF
