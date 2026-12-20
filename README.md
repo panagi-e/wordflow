@@ -79,6 +79,37 @@ binary, and downloads the models once. All user data (history, dictionary,
 config, logs) lives in `~/Library/Application Support/WordFlow/data`; copy that
 folder to carry your history and dictionary to another Mac.
 
+## Using WordFlow from other local tools
+
+The backend on `127.0.0.1:8770` is usable by other programs on your Mac (for
+example a CLI that hands recorded audio to `/transcribe`). It is protected so
+that web pages you visit cannot reach it:
+
+- Every endpoint except `GET /health` needs the header `X-WordFlow-Token`. The
+  token is in `~/Library/Application Support/WordFlow/data/api_token` (the
+  `data_path` from `config.json`), created by the backend on first start with
+  file mode 0600, so only your user account can read it. It stays the same
+  across restarts; delete the file and restart WordFlow to rotate it.
+- The `Host` header must be `127.0.0.1:8770` or `localhost:8770`, and requests
+  carrying an `Origin` header (which browsers add) are refused with 403.
+
+`/transcribe` takes a base64-encoded 16-bit mono WAV and returns the raw and
+cleaned text (it is also recorded in History):
+
+```sh
+TOKEN=$(cat "$HOME/Library/Application Support/WordFlow/data/api_token")
+AUDIO=$(base64 -i recording.wav | tr -d '\n')
+curl -s http://127.0.0.1:8770/transcribe \
+  -H "X-WordFlow-Token: $TOKEN" -H "Content-Type: application/json" \
+  -d "{\"audio_base64\": \"$AUDIO\", \"sample_rate\": 16000, \"target_app\": \"my-tool\"}"
+# {"dictation_id": 42, "raw": "...", "text": "...", "nothing_heard": false, "flags": []}
+```
+
+Request fields: `audio_base64` (required), `sample_rate` (default 16000),
+`target_app` and `target_bundle_id` (optional labels shown in History), `locked`
+(default false). For long recordings, write the JSON to a file and pass
+`-d @request.json` instead.
+
 ## Recording the voice fixtures
 
 The latency and accuracy tests run against the user's own voice. Generate the

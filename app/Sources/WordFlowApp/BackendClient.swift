@@ -1,6 +1,10 @@
-// The HTTP client for the local backend on 127.0.0.1:8770.
+// The HTTP client for the local backend on 127.0.0.1:8770. Every request
+// carries the shared token from the data folder's api_token file, which the
+// backend creates at startup; URLs are built with BackendURL so user text
+// (search queries, dictionary entries) is percent-encoded exactly once.
 
 import Foundation
+import WordFlowCore
 
 struct BackendError: LocalizedError {
     let message: String
@@ -44,13 +48,25 @@ final class BackendClient: @unchecked Sendable {
     let baseURL: URL
     let port: Int
     private let session: URLSession
+    private let tokenFile: URL
+    private let tokenLock = NSLock()
+    private var cachedToken: String?
 
-    init(port: Int = 8770) {
+    init(port: Int = 8770, tokenFile: URL? = nil) {
         self.port = port
         self.baseURL = URL(string: "http://127.0.0.1:\(port)")!
+        self.tokenFile = tokenFile ?? Self.defaultTokenFile()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 120
         self.session = URLSession(configuration: configuration)
+    }
+
+    /// Where the backend writes its token: the data folder named in the
+    /// config.json the app hands it, falling back to the default data folder.
+    static func defaultTokenFile() -> URL {
+        let directory = BackendToken.dataDirectory(fromConfig: AppSetup.configPath())
+            ?? AppSetup.dataDirectory()
+        return BackendToken.file(inDataDirectory: directory)
     }
 
     func health() async throws -> HealthStatus {
@@ -80,8 +96,8 @@ final class BackendClient: @unchecked Sendable {
     }
 
     func history(query: String? = nil) async throws -> [HistoryEntry] {
-        let path = query.map { "/history?q=\($0.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")" } ?? "/history"
-        return try await get(path)
+        let items: [(String, String)] = query.map { [("q", $0)] } ?? []
+        return try await get("/history", query: items)
     }
 
     func deleteHistory(_ id: Int) async throws {
@@ -112,8 +128,10 @@ final class BackendClient: @unchecked Sendable {
     }
 
     func deleteDictionaryEntry(_ canonical: String) async throws {
-        let encoded = canonical.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? canonical
-        _ = try await sendVoid("DELETE", "/dictionary/\(encoded)", body: Optional<Int>.none)
+        // A query parameter, not a path segment, so any spelling (spaces, "/",
+        // "+") reaches the backend intact. BackendURL encodes it exactly once.
+        _ = try await sendVoid("DELETE", "/dictionary", query: [("canonical", canonical)],
+                               body: Optional<Int>.none)
     }
 
     func switchModel(_ name: String) async throws {
@@ -173,40 +191,80 @@ final class BackendClient: @unchecked Sendable {
 
     // MARK: - Plumbing
 
-    private func get<T: Decodable>(_ path: String) async throws -> T {
-        var request = URLRequest(url: baseURL.appendingPathComponent(path))
-        request.httpMethod = "GET"
+    private func makeRequest(_ method: String, _ path: String, query: [(String, String)]) throws -> URLRequest {
+        guard let url = BackendURL.make(base: baseURL, path: path, query: query) else {
+            throw BackendError(message: "Could not build a backend URL for \(path).")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        return request
+    }
+
+    private func get<T: Decodable>(_ path: String, query: [(String, String)] = []) async throws -> T {
+        let request = try makeRequest("GET", path, query: query)
         return try await perform(request, path: path)
     }
 
     private func send<T: Decodable, B: Encodable>(_ method: String, _ path: String, body: B) async throws -> T {
-        var request = URLRequest(url: baseURL.appendingPathComponent(path))
-        request.httpMethod = method
+        var request = try makeRequest(method, path, query: [])
         request.httpBody = try JSONEncoder().encode(body)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         return try await perform(request, path: path)
     }
 
     @discardableResult
-    private func sendVoid<B: Encodable>(_ method: String, _ path: String, body: B?) async throws -> Bool {
-        var request = URLRequest(url: baseURL.appendingPathComponent(path))
-        request.httpMethod = method
+    private func sendVoid<B: Encodable>(_ method: String, _ path: String, query: [(String, String)] = [],
+                                        body: B?) async throws -> Bool {
+        var request = try makeRequest(method, path, query: query)
         if let body {
             request.httpBody = try JSONEncoder().encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (_, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        let (_, http) = try await execute(request)
+        guard (200..<300).contains(http.statusCode) else {
             throw BackendError(message: "The backend answered with an error for \(path).")
         }
         return true
     }
 
     private func perform<T: Decodable>(_ request: URLRequest, path: String) async throws -> T {
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        let (data, http) = try await execute(request)
+        guard (200..<300).contains(http.statusCode) else {
             throw BackendError(message: "The backend answered with an error for \(path).")
         }
         return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    /// Send with the token attached. The backend writes the token file only
+    /// once it starts, and a fresh data folder gets a new token, so on 401/403
+    /// the file is read again and the request retried once if it changed.
+    private func execute(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let sent = currentToken(reload: false)
+        let first = try await attempt(request, token: sent)
+        guard first.1.statusCode == 401 || first.1.statusCode == 403 else { return first }
+        let fresh = currentToken(reload: true)
+        guard let fresh, fresh != sent else { return first }
+        return try await attempt(request, token: fresh)
+    }
+
+    private func attempt(_ request: URLRequest, token: String?) async throws -> (Data, HTTPURLResponse) {
+        var request = request
+        if let token {
+            request.setValue(token, forHTTPHeaderField: BackendToken.header)
+        }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw BackendError(message: "The backend sent an unexpected response.")
+        }
+        return (data, http)
+    }
+
+    private func currentToken(reload: Bool) -> String? {
+        tokenLock.lock()
+        defer { tokenLock.unlock() }
+        if reload || cachedToken == nil {
+            cachedToken = BackendToken.read(from: tokenFile)
+        }
+        return cachedToken
     }
 }

@@ -37,9 +37,12 @@ def get_dictation(conn: sqlite3.Connection, dictation_id: int) -> dict:
 
 def list_dictations(conn: sqlite3.Connection, query: str | None = None, limit: int = 200) -> list[dict]:
     if query:
-        like = f"%{query}%"
+        # Match the query literally: % and _ are LIKE wildcards otherwise.
+        escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like = f"%{escaped}%"
         rows = conn.execute(
-            "SELECT * FROM dictations WHERE cleaned_text LIKE ? OR raw_text LIKE ? "
+            "SELECT * FROM dictations WHERE cleaned_text LIKE ? ESCAPE '\\' "
+            "OR raw_text LIKE ? ESCAPE '\\' "
             "ORDER BY id DESC LIMIT ?",
             (like, like, limit),
         ).fetchall()
