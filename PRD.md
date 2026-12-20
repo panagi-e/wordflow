@@ -48,11 +48,13 @@ macOS 14.4+, Apple Silicon (same as Polenta).
 
 ### Hotkey
 
-- Default: hold **§** (top-left on ISO/UK keyboards). While dictation is active the app's
-  event tap swallows the key, so it never types a character; § with a modifier (⇧§, ⌥§, ⌘§)
-  passes through unchanged. To type a literal §, pause dictation from the menu bar.
-- On a keyboard without § (ANSI layouts), the default falls back to Right ⌘.
-- Configurable in settings to another key (e.g. Right ⌘, fn, F5).
+- Default: hold **Right Option** (⌥). Every Mac keyboard has it, including MacBook built-in
+  keyboards (which have no Right Control, the earlier default), and as a modifier it keeps
+  working while another app holds secure input, where a character key like § goes dead.
+  Pressing another key while holding it (a shortcut, or ⌥3 for #) cancels the capture.
+- Configurable in settings to another key (Right Control, Right ⌘, fn, §, F5). A saved choice
+  is kept across updates. With §, the app's event tap swallows the key while dictation is
+  active, so it never types a character; § with a modifier (⇧§, ⌥§, ⌘§) passes through.
 - Hold-to-talk and double-tap-to-lock both supported; behaviour mirrors Wispr Flow.
 
 ### Edge behaviour
@@ -263,10 +265,10 @@ Polenta's convention: tests are named by AC id, and criteria needing a real Mac 
 
 ## Risks
 
-- **§ as the hotkey** exists only on ISO (UK/European) keyboards; on ANSI layouts the
-  default falls back to Right ⌘. Because the key is swallowed by the app's own event tap
-  rather than a system setting, a crash automatically returns § to normal typing — there is
-  nothing to restore.
+- **The hotkey** must exist on every Mac keyboard: § exists only on ISO keyboards and Right
+  Control not on MacBook built-in keyboards, hence Right Option. Because a character hotkey
+  is swallowed by the app's own event tap rather than a system setting, a crash
+  automatically returns it to normal typing — there is nothing to restore.
 - **Mic start-up delay** (worst on Bluetooth mics) could clip the first word. Mitigation:
   the pill's explicit listening state tells the user when audio is flowing; the mic is
   opened per dictation rather than kept always-on, by design.

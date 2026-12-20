@@ -1,14 +1,18 @@
 // The dictation hotkey: which key, and how to tell a lone press (which we
 // swallow and use for dictation) from a modified press (which we pass through
 // so the user can still type the character). Pure logic so the swallow rule and
-// the ISO/ANSI default are unit-tested without an event tap.
+// the default are unit-tested without an event tap.
 
 import Foundation
 
+// Raw values are persisted (AC-1.5-b): never rename an existing case's raw value.
 public enum HotkeyKind: String, CaseIterable, Sendable {
-    case rightControl   // Right ⌃, the default: a modifier, so it works even
-                        // while another app has secure input on (character keys
-                        // are suppressed then, modifier events are not)
+    case rightOption    // Right ⌥, the default: on every Mac keyboard, including
+                        // MacBook built-in ones (which have no Right Control), and
+                        // a modifier, so it works even while another app has
+                        // secure input on (character keys are suppressed then,
+                        // modifier events are not)
+    case rightControl   // Right ⌃, the previous default; external keyboards only
     case rightCommand   // Right ⌘
     case fn             // the fn / Globe key
     case section        // §, only usable when secure input is off
@@ -18,6 +22,7 @@ public enum HotkeyKind: String, CaseIterable, Sendable {
     /// observed through flag changes but still carry a key code).
     public var keyCode: UInt16 {
         switch self {
+        case .rightOption: return 0x3D   // kVK_RightOption (61)
         case .rightControl: return 0x3E  // kVK_RightControl (62)
         case .rightCommand: return 0x36  // kVK_RightCommand
         case .fn: return 0x3F            // kVK_Function
@@ -29,11 +34,12 @@ public enum HotkeyKind: String, CaseIterable, Sendable {
     /// True when the key is really a modifier, so the tap watches flagsChanged
     /// rather than keyDown/keyUp. Modifier hotkeys survive secure input.
     public var isModifierKey: Bool {
-        self == .rightControl || self == .rightCommand || self == .fn
+        self == .rightOption || self == .rightControl || self == .rightCommand || self == .fn
     }
 
     public var display: String {
         switch self {
+        case .rightOption: return "Right Option"
         case .rightControl: return "Right Control"
         case .rightCommand: return "Right Command"
         case .fn: return "fn"
@@ -53,11 +59,11 @@ public struct HotkeyModifiers: OptionSet, Sendable {
 }
 
 public enum Hotkey {
-    /// The default hotkey for a keyboard: § where the layout has a § key,
-    /// otherwise Right ⌘ (AC-1.5-c).
-    public static func defaultKind(hasSectionKey: Bool) -> HotkeyKind {
-        hasSectionKey ? .section : .rightCommand
-    }
+    /// The default hotkey on every keyboard and layout (AC-1.5-c): Right Option.
+    /// Every Mac keyboard has it (MacBook built-in keyboards have no Right
+    /// Control), and as a modifier it keeps working under secure input. Users who
+    /// saved another key keep it; only the fallback changed.
+    public static let appDefault: HotkeyKind = .rightOption
 
     /// Whether a key event should start (or drive) dictation. A character key
     /// like § triggers only when pressed with no other modifier, so ⇧§, ⌥§, ⌘§

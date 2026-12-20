@@ -55,7 +55,7 @@ final class DictationController: ObservableObject {
     private var micReadyTimeout: DispatchWorkItem?
     private let micReadyTimeoutSeconds: TimeInterval = 3
     private var accessibilityPoll: Timer?
-    private var hotkey: HotkeyKind = .rightControl
+    private var hotkey: HotkeyKind = Hotkey.appDefault
     private var cancellables = Set<AnyCancellable>()
 
     init(client: BackendClient, microphones: MicrophoneListModel) {
@@ -122,7 +122,7 @@ final class DictationController: ObservableObject {
     /// flag it, optionally trigger the system grant dialog, and poll so the
     /// hotkey turns on by itself the moment the user flips the switch.
     private func ensureHotkeyEnabled(promptIfNeeded: Bool) {
-        // A modifier hotkey (e.g. Right Control) is delivered to the tap even
+        // A modifier hotkey (e.g. Right Option) is delivered to the tap even
         // while another app holds secure input, so this works where a character
         // key like § would be suppressed. The tap needs Accessibility.
         let trusted = Accessibility.isTrusted

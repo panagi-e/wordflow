@@ -111,16 +111,21 @@ The hotkey is the highest-risk subsystem. It is a `CGEventTap` on keyDown, keyUp
 flagsChanged, not Carbon's `RegisterEventHotKey` (which cannot register a bare key or a lone
 modifier).
 
-**The default trigger is Right Control (a modifier), not §.** Hardware testing found that when
+**The default trigger is Right Option (a modifier), not §.** Hardware testing found that when
 another app holds macOS secure input — which happens often and can get stuck on a dead process
 — the system suppresses *character* key events (§, letters) from event taps but still delivers
 *modifier* flagsChanged events. A character-key hotkey therefore goes silently dead whenever
 any app has a password box open, while a modifier hotkey keeps working. (This is why Wispr
-Flow's Fn key works in that state and a § key would not.) So the default is **hold Right
-Control** to talk, detected via flagsChanged (right-control device mask `0x2000`); §, F5, Right
-⌘, and fn remain selectable in Settings, with § only usable while secure input is off. A
+Flow's Fn key works in that state and a § key would not.) So the default is a modifier.
+It was Right Control, but MacBook built-in keyboards have no Right Control, so the default is
+now **hold Right Option** (keycode 61) to talk, detected via flagsChanged (right-option device
+mask `0x40`), which every Mac keyboard has. Right Control (mask `0x2000`), §, F5, Right ⌘, and
+fn remain selectable in Settings, with § only usable while secure input is off; a saved choice
+(raw value in UserDefaults `hotkeyKind`) is always kept, only the fallback changed. A
 character-key hotkey is still swallowed while active so it never types; a modifier hotkey is
-passed through (holding it alone does nothing else).
+passed through (holding it alone does nothing else). Because Option also types characters
+(⌥3 is # on UK layouts) and every modifier drives shortcuts, any other key pressed while the
+modifier hotkey is held cancels that capture (as Esc would) and its release is ignored.
 
 - **Tap**: an active (not listen-only) `CGEventTap` at `kCGSessionEventTapLocation`, on
   `keyDown`, `keyUp`, and `flagsChanged`. Active taps that consume events need the

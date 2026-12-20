@@ -1,6 +1,6 @@
 // Section 1: the hotkey. The § state machine is the highest-risk piece, so it
 // is exercised here in full with a stubbed clock, plus the swallow/passthrough
-// rule and the ISO/ANSI default.
+// rule and the default.
 
 import Testing
 @testable import WordFlowCore
@@ -110,10 +110,24 @@ struct AC_1_HotkeyTests {
         #expect(sm.handle(.escape) == [.cancel])
     }
 
-    @Test("AC-1.5-c the default hotkey is § on ISO, Right ⌘ on ANSI")
-    func test_default_hotkey_by_layout() {
-        #expect(Hotkey.defaultKind(hasSectionKey: true) == .section)
-        #expect(Hotkey.defaultKind(hasSectionKey: false) == .rightCommand)
+    @Test("AC-1.5-c the default hotkey is Right Option, a modifier on every Mac keyboard")
+    func test_default_hotkey_is_right_option() {
+        #expect(Hotkey.appDefault == .rightOption)
+        #expect(Hotkey.appDefault.isModifierKey)
+        #expect(Hotkey.appDefault.keyCode == 61)
+        #expect(Hotkey.appDefault.display == "Right Option")
+        // A fresh install (nothing saved) gets the default.
+        #expect(HotkeyPreference(store: MemoryStore()).restore(defaultKind: Hotkey.appDefault) == .rightOption)
+    }
+
+    @Test("AC-1.5-b a saved Right Control choice survives the default change")
+    func test_saved_right_control_is_respected() {
+        let store = MemoryStore()
+        store.set("rightControl", forKey: "hotkeyKind")  // what older builds saved
+        #expect(HotkeyPreference(store: store).restore(defaultKind: Hotkey.appDefault) == .rightControl)
+        #expect(HotkeyKind.allCases.contains(.rightControl), "Right Control stays selectable")
+        #expect(HotkeyKind.rightControl.keyCode == 62)
+        #expect(Hotkey.triggersDictation(kind: .rightOption, keyCode: 61, modifiers: [.option]))
     }
 
     @Test("AC-1.5-b the chosen hotkey persists")

@@ -49,10 +49,12 @@ final class AppModel: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     init() {
-        // Right Control by default: a modifier, so it works even while another
-        // app holds macOS secure input (which suppresses character keys like §
-        // but not modifier events). The user can pick another key in Settings.
-        let kind = HotkeyPreference(store: UserDefaults.standard).restore(defaultKind: .rightControl)
+        // Right Option by default: every Mac keyboard has it (MacBook built-in
+        // keyboards have no Right Control), and as a modifier it works even while
+        // another app holds macOS secure input (which suppresses character keys
+        // like § but not modifier events). A key the user saved, including Right
+        // Control from older builds, is kept. Another key can be picked in Settings.
+        let kind = HotkeyPreference(store: UserDefaults.standard).restore(defaultKind: Hotkey.appDefault)
         self.hotkeyKind = kind
 
         let config = AppSetup.ensure()

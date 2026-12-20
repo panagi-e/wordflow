@@ -15,13 +15,13 @@ target words. Fixtures live in `fixtures/` and are created before the features t
 
 ## 1. Hotkey and capture
 
-- AC-1.1-a: With the app running, holding the default § key starts audio capture and shows
-  the floating pill. Instrumented timing (key event → pill visible) asserts ≤ 150 ms in the
+- AC-1.1-a: With the app running, holding the default Right Option key starts audio capture
+  and shows the floating pill. Instrumented timing (key event → pill visible) asserts ≤ 150 ms in the
   pipeline tier; the manual checklist only confirms it feels instant. `[manual-hardware]`
 - AC-1.1-b: Releasing the key stops capture and hands the audio to transcription; text is
   inserted without further interaction. `[manual-hardware]`
-- AC-1.1-c: While dictation is active, § never types a character — held, tapped, or
-  auto-repeating. Pausing dictation from the menu bar or quitting the app returns § to
+- AC-1.1-c: With § chosen as the hotkey, while dictation is active § never types a
+  character — held, tapped, or auto-repeating. Pausing dictation from the menu bar or quitting the app returns § to
   normal typing immediately; because the key is swallowed by the app's own event tap, a
   crash returns it automatically too. `[manual-hardware]`
 - AC-1.1-d: § pressed together with a modifier (⇧§, ⌥§, ⌘§) passes through to the frontmost
@@ -34,10 +34,15 @@ target words. Fixtures live in `fixtures/` and are created before the features t
   insertion.
 - AC-1.4-a: Pressing Esc while recording (held or locked) cancels: capture stops, nothing is
   transcribed or inserted, no history entry is written, and the pill disappears.
-- AC-1.5-a: The hotkey can be changed in Settings to Right ⌘ (and other supported keys); the
-  change takes effect immediately without an app restart.
-- AC-1.5-b: The chosen hotkey persists across app restarts.
-- AC-1.5-c: On a keyboard layout without a § key (ANSI), the default hotkey is Right ⌘.
+- AC-1.5-a: The hotkey can be changed in Settings to Right Control, Right ⌘ (and other
+  supported keys); the change takes effect immediately without an app restart.
+- AC-1.5-b: The chosen hotkey persists across app restarts and updates; a Right Control
+  choice saved by an older build is kept.
+- AC-1.5-c: The default hotkey is Right Option, a modifier present on every Mac keyboard
+  (including MacBook built-in keyboards, which have no Right Control).
+- AC-1.5-d: Pressing any other key while a modifier hotkey is held cancels that capture
+  (like Esc), so ⌥-typed characters and shortcuts never start a dictation.
+  `[manual-hardware]`
 - AC-1.6-a: The pill distinguishes a stream-starting state from a listening state, and
   switches to listening only once audio samples are actually flowing from the device.
 - AC-1.6-b: Speech begun the moment the pill shows listening is captured in full — the

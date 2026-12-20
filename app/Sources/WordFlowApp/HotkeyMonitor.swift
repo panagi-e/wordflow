@@ -1,6 +1,6 @@
 // The global hotkey as a CGEventTap on keyDown, keyUp, and flagsChanged.
 //
-// The default trigger is a modifier (Right Control), observed through
+// The default trigger is a modifier (Right Option), observed through
 // flagsChanged: macOS secure input suppresses character key events to taps but
 // still delivers modifier events, so a modifier hotkey keeps working while
 // another app holds secure input (a character key like § would go dead then).
@@ -24,9 +24,13 @@ final class HotkeyMonitor {
     private var tap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var modifierKeyDown = false
+    /// Set when another key was pressed while the modifier hotkey was held: the
+    /// user was typing a shortcut or character (⌥3 for #, ⌘C), not dictating.
+    private var modifierChorded = false
 
     private let escapeKeyCode: UInt16 = 0x35
     // Device-dependent modifier bits carried in the raw event flags.
+    private let rightOptionMask: UInt64 = 0x40     // NX_DEVICERALTKEYMASK
     private let rightControlMask: UInt64 = 0x2000
     private let rightCommandMask: UInt64 = 0x10
     private let fnMask: UInt64 = 0x800000
@@ -34,6 +38,7 @@ final class HotkeyMonitor {
     func setHotkey(_ kind: HotkeyKind) {
         self.kind = kind
         modifierKeyDown = false
+        modifierChorded = false
     }
 
     /// Start swallowing and reporting the hotkey. Returns false when the tap
@@ -105,8 +110,23 @@ final class HotkeyMonitor {
                     let down = isModifierDown(flags)
                     if down != modifierKeyDown {
                         modifierKeyDown = down
-                        onEvent?(down ? .keyDown : .keyUp)
+                        if down {
+                            modifierChorded = false
+                            onEvent?(.keyDown)
+                        } else if modifierChorded {
+                            modifierChorded = false   // already cancelled; nothing to stop
+                        } else {
+                            onEvent?(.keyUp)
+                        }
                     }
+                } else if type == .keyDown, modifierKeyDown, !modifierChorded {
+                    // Another key while the hotkey is held (Right Option is also
+                    // how many layouts type characters such as # or €): this was a
+                    // shortcut, not dictation, so cancel the capture it started.
+                    // The key-up on release is then dropped, so it cannot stop
+                    // (and transcribe) anything.
+                    modifierChorded = true
+                    onEvent?(.escape)
                 }
                 return Unmanaged.passUnretained(event)   // modifiers are not swallowed
             }
@@ -126,6 +146,7 @@ final class HotkeyMonitor {
 
     private func isModifierDown(_ flags: CGEventFlags) -> Bool {
         switch kind {
+        case .rightOption: return flags.rawValue & rightOptionMask != 0
         case .rightControl: return flags.rawValue & rightControlMask != 0
         case .rightCommand: return flags.rawValue & rightCommandMask != 0
         case .fn: return flags.rawValue & fnMask != 0
