@@ -1,7 +1,11 @@
 {
   "filler": [
     {"raw": "the plan is um basically uh ready", "expected": "The plan is basically ready"},
-    {"raw": "it is, you know, quite fast", "expected": "It is, quite fast"}
+    {"raw": "it is, you know, quite fast", "expected": "It is, quite fast"},
+    {"raw": "um, the plan is ready", "expected": "The plan is ready"},
+    {"raw": "you know, it works. hmm. let me think", "expected": "It works. Let me think"},
+    {"raw": "it's fine, I mean.", "expected": "It's fine."},
+    {"raw": "I mean, apples, um, pears", "expected": "Apples, pears"}
   ],
   "american": [
     {"raw": "the color of the center", "expected": "The colour of the centre"},
@@ -15,5 +19,16 @@
     "dictionary": [{"canonical": "Center Parcs", "hints": []}],
     "expected": "Book the Center Parcs lodge",
     "note": "Dictionary runs before the British pass and protects its output, so 'Center' is not rewritten to 'Centre' (AC-3.5-a, AC-3.5-b)."
-  }
+  },
+  "filler_kept": [
+    {"raw": "do you know where the file is?", "expected": "Do you know where the file is?"},
+    {"raw": "let me know if you know the answer.", "expected": "Let me know if you know the answer."},
+    {"raw": "you know what I mean?", "expected": "You know what I mean?"},
+    {"raw": "what I mean is this", "expected": "What I mean is this"},
+    {"raw": "I like it", "expected": "I like it"},
+    {"raw": "we moved it so that it fits", "expected": "We moved it so that it fits"},
+    {"raw": "well done, everyone", "expected": "Well done, everyone"},
+    {"raw": "the error message was clear", "expected": "The error message was clear"}
+  ],
+  "filler_kept_note": "Run with the default list plus the ambiguous words like, so and well added: none of these may change (AC-3.1-d)."
 }
