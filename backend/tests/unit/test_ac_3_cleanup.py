@@ -61,6 +61,17 @@ def test_ac_3_1_d_ambiguous_fillers_never_change_meaning(fixtures_dir):
         assert result.text == case["expected"], case
 
 
+def test_ac_3_1_d_ambiguous_filler_runs(fixtures_dir):
+    # Runs of interjections with like/so/well added: a sentence of nothing but
+    # fillers disappears entirely, and the next real word is capitalised.
+    cases = json.loads((fixtures_dir / "cleanup" / "cleanup_cases.json").read_text())
+    pipe = Pipeline(default_stages(), {"british": False})
+    fillers = DEFAULT_FILLERS + ["like", "so", "well"]
+    for case in cases["filler_ambiguous"]:
+        result = pipe.run(case["raw"], _ctx(fillers=fillers))
+        assert result.text == case["expected"], case
+
+
 def test_ac_3_1_d_ambiguous_fillers_stripped_as_interjections():
     stage = FillerStage()
     ctx = _ctx(fillers=["um", "you know", "I mean", "like", "so", "well"])

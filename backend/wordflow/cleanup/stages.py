@@ -96,6 +96,9 @@ class FillerStage:
         def strip_matches(text: str) -> str:
             out: list[str] = []
             pos = 0
+            # Set when a filler opened a sentence; stays set until a letter has
+            # actually been capitalised, so a run of leading fillers ("Um, um,
+            # yes") still capitalises the first real word.
             capitalise_next = False
             for m in pattern.finditer(text):
                 if m.start() < pos:
@@ -114,45 +117,65 @@ class FillerStage:
                         continue
                 chunk = text[pos:m.start()]
                 if capitalise_next:
-                    chunk = _capitalise_first(chunk)
-                    capitalise_next = False
+                    chunk, done = _capitalise_first(chunk)
+                    capitalise_next = not done
                 out.append(chunk)
                 pos = m.end()
-                if rch == "," or (rch and rch in _SENTENCE_END and (lch == "" or lch in _SENTENCE_END)):
+                # Nothing but fillers so far in this sentence?
+                sentence_empty = not _has_content(_current_sentence("".join(out)))
+                if rch == "," or (rch and rch in _SENTENCE_END and sentence_empty):
                     # The filler's own comma, or the full stop of a sentence that
-                    # was nothing but the filler ("Hmm. Let me think").
+                    # was nothing but fillers ("Hmm. Let me think", "Hmm, you know.").
                     pos += (len(right) - len(right_stripped)) + 1
-                if lch == "" or lch in _SENTENCE_END:
+                if sentence_empty:
                     capitalise_next = True
             tail = text[pos:]
             if capitalise_next:
-                tail = _capitalise_first(tail)
+                tail, _ = _capitalise_first(tail)
             out.append(tail)
             return "".join(out)
 
         def strip(text: str) -> str:
-            text = strip_matches(text)
+            stripped = strip_matches(text)
+            if stripped == text:
+                return text  # no filler removed: leave the text exactly as it was
+            text = stripped
             text = re.sub(r"\s+([,.;:!?])", r"\1", text)         # no space before punctuation
             text = re.sub(r"([,;:])(\s*[,;:])+", r"\1", text)    # collapse punctuation runs
             text = re.sub(r"[,;:]+(?=[.!?])", "", text)          # no comma before a full stop
             text = re.sub(r"(^|[.!?]\s*)[,;:]+\s*", r"\1", text)  # drop orphan punctuation at a start
             text = re.sub(r"\s{2,}", " ", text)
             text = re.sub(r"^[\s,;:]+", "", text)
-            text = re.sub(r"[\s,;:]+$", "", text)                # no dangling comma at the end
+            # A dangling comma left by a removed trailing filler; a colon or
+            # semicolon the speaker dictated ("The options are:") is kept.
+            text = re.sub(r"[\s,]+$", "", text)
             return text.strip()
 
         return doc.map_plain(strip)
 
 
-def _capitalise_first(text: str) -> str:
+def _capitalise_first(text: str) -> tuple[str, bool]:
     """Upper-case the first letter of text (skipping spaces and commas), used
-    when a filler that began a sentence has been removed."""
+    when a filler that began a sentence has been removed. Returns the text and
+    whether the start of a word was reached (capitalised, or found to begin with
+    something other than a letter); False means text held only spaces and
+    punctuation, so the next chunk must be capitalised instead."""
     for i, ch in enumerate(text):
         if ch.isalpha():
-            return text[:i] + ch.upper() + text[i + 1:]
-        if not (ch.isspace() or ch in ",;:"):
-            return text
-    return text
+            return text[:i] + ch.upper() + text[i + 1:], True
+        if not (ch.isspace() or ch in ",;:" + _SENTENCE_END):
+            return text, True
+    return text, False
+
+
+def _current_sentence(text: str) -> str:
+    """The part of text after its last sentence-ending punctuation."""
+    idx = max(text.rfind(ch) for ch in _SENTENCE_END)
+    return text[idx + 1:]
+
+
+def _has_content(text: str) -> bool:
+    return any(ch.isalnum() for ch in text)
 
 
 class DictionaryStage:

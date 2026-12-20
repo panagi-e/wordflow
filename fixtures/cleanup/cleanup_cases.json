@@ -5,7 +5,18 @@
     {"raw": "um, the plan is ready", "expected": "The plan is ready"},
     {"raw": "you know, it works. hmm. let me think", "expected": "It works. Let me think"},
     {"raw": "it's fine, I mean.", "expected": "It's fine."},
-    {"raw": "I mean, apples, um, pears", "expected": "Apples, pears"}
+    {"raw": "I mean, apples, um, pears", "expected": "Apples, pears"},
+    {"raw": "Um, um, yes.", "expected": "Yes."},
+    {"raw": "It works. Um, uh, yes.", "expected": "It works. Yes."},
+    {"raw": "you know, I mean, it works.", "expected": "It works."},
+    {"raw": "Hmm, you know.", "expected": ""},
+    {"raw": "It works. Hmm, you know.", "expected": "It works."},
+    {"raw": "the options are: um", "expected": "The options are:"},
+    {"raw": "it works, um", "expected": "It works"}
+  ],
+  "filler_ambiguous": [
+    {"raw": "Well, well, well.", "expected": ""},
+    {"raw": "It works. Well, so, it is done.", "expected": "It works. It is done."}
   ],
   "american": [
     {"raw": "the color of the center", "expected": "The colour of the centre"},
@@ -28,7 +39,9 @@
     {"raw": "I like it", "expected": "I like it"},
     {"raw": "we moved it so that it fits", "expected": "We moved it so that it fits"},
     {"raw": "well done, everyone", "expected": "Well done, everyone"},
-    {"raw": "the error message was clear", "expected": "The error message was clear"}
+    {"raw": "the error message was clear", "expected": "The error message was clear"},
+    {"raw": "the options are:", "expected": "The options are:"},
+    {"raw": "first this; then that;", "expected": "First this; then that;"}
   ],
   "filler_kept_note": "Run with the default list plus the ambiguous words like, so and well added: none of these may change (AC-3.1-d)."
 }

@@ -31,6 +31,28 @@ def test_token_file_permissions_are_tightened(tmp_path):
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
 
 
+def test_stale_tmp_file_is_replaced_not_reused(tmp_path):
+    # A leftover api_token.tmp (from a crash, or planted as a symlink) is never
+    # written through: the token lands in a fresh 0600 file.
+    path = tmp_path / "api_token"
+    outside = tmp_path / "outside.txt"
+    outside.write_text("untouched\n")
+    os.chmod(outside, 0o644)
+    (tmp_path / "api_token.tmp").symlink_to(outside)
+    token = ensure_api_token(path)
+    assert outside.read_text() == "untouched\n"
+    assert path.read_text().strip() == token
+    assert not path.is_symlink()
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+    stale = tmp_path / "api_token.tmp"
+    path.unlink()
+    stale.write_text("old")
+    os.chmod(stale, 0o644)
+    ensure_api_token(path)
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+
 def test_create_app_writes_token_file(state, data):
     from wordflow.api.app import create_app
 
@@ -43,6 +65,10 @@ def test_health_needs_no_token(anon_client):
     response = anon_client.get("/health")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+
+
+def test_head_health_needs_no_token(anon_client):
+    assert anon_client.head("/health").status_code == 200
 
 
 def test_missing_token_is_rejected(anon_client, conn):

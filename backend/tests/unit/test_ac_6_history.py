@@ -178,3 +178,60 @@ def test_ac_6_7_d_successful_transcribe_reports_not_failed(client, speech):
     body = client.post("/transcribe", json={"audio_base64": speech}).json()
     assert body["failed"] is False and body["error"] is None
     assert body["dictation_id"] is not None
+
+
+def _fail_once(client, fake_engine, speech) -> int:
+    def boom(samples, rate):
+        raise RuntimeError("not loaded")
+
+    working = fake_engine.transcribe
+    fake_engine.transcribe = boom
+    try:
+        return client.post("/transcribe", json={"audio_base64": speech}).json()["dictation_id"]
+    finally:
+        fake_engine.transcribe = working
+
+
+def test_ac_6_7_d_retranscribe_model_failure_is_503_and_keeps_audio(client, fake_engine, speech, conn):
+    did = _fail_once(client, fake_engine, speech)
+
+    def boom(samples, rate):
+        raise RuntimeError("still broken")
+
+    fake_engine.transcribe = boom
+    resp = client.post(f"/history/{did}/retranscribe", json={})
+    assert resp.status_code == 503
+    assert "still broken" in resp.json()["detail"]
+    row = history.get_dictation(conn, did)
+    assert row["status"] == "failed"
+    assert row["audio_path"] and Path(row["audio_path"]).exists()
+
+
+def test_ac_6_7_e_retranscribe_hearing_nothing_keeps_failed_row(client, fake_engine, speech, conn):
+    did = _fail_once(client, fake_engine, speech)
+    fake_engine.transcribe = lambda samples, rate: "  "
+    body = client.post(f"/history/{did}/retranscribe", json={}).json()
+    assert body["nothing_heard"] is True
+    row = history.get_dictation(conn, did)
+    assert row["status"] == "failed"
+    assert row["audio_path"] and Path(row["audio_path"]).exists()
+
+
+def test_ac_6_7_f_retranscribe_honours_config_keep_audio_default(client, fake_engine, speech, conn, config):
+    # No keep_audio setting stored: the config default (on) applies, as it
+    # does for a normal dictation, so the audio stays after recovery.
+    config.keep_audio = True
+    did = _fail_once(client, fake_engine, speech)
+    client.post(f"/history/{did}/retranscribe", json={})
+    row = history.get_dictation(conn, did)
+    assert row["status"] == "ok"
+    assert row["audio_path"] and Path(row["audio_path"]).exists()
+
+
+def test_ac_6_7_g_two_failures_in_one_second_keep_both_audio_files(client, fake_engine, speech, conn):
+    a = _fail_once(client, fake_engine, speech)
+    b = _fail_once(client, fake_engine, speech)
+    pa = history.get_dictation(conn, a)["audio_path"]
+    pb = history.get_dictation(conn, b)["audio_path"]
+    assert pa != pb
+    assert Path(pa).exists() and Path(pb).exists()

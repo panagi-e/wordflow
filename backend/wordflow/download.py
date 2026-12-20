@@ -11,11 +11,13 @@ returns, normal operation runs fully offline.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
 
 from wordflow.config import load_config
+from wordflow.storage.paths import DataFolder
 
 REPOS = {
     "parakeet": lambda c: c.models.parakeet,
@@ -66,15 +68,36 @@ def _chain(exc: BaseException):
         exc = exc.__cause__ or exc.__context__
 
 
-def _complete_local_snapshot(snapshot_download, repo: str) -> str | None:
-    """The cached snapshot for repo if it looks fully downloaded (no partial
-    blobs left behind), else None. Lets a re-run of setup succeed offline when
+def _load_record(path: Path) -> dict[str, str]:
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _save_record(path: Path, record: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+
+
+def _complete_local_snapshot(snapshot_download, repo: str, recorded: str | None) -> str | None:
+    """The cached snapshot for repo if an earlier run downloaded exactly that
+    revision to completion (`recorded`, from the downloads record), else None.
+    A snapshot directory alone proves nothing: an interrupted download leaves
+    one behind with files missing. Lets a re-run of setup succeed offline when
     the models are already in the cache."""
+    if not recorded:
+        return None
     try:
         local = snapshot_download(repo_id=repo, local_files_only=True)
     except Exception:  # noqa: BLE001 - not cached, or cached incompletely
         return None
     snapshot = Path(local)
+    if _revision_from_snapshot(local) != recorded:
+        return None
     if not snapshot.is_dir() or not any(snapshot.iterdir()):
         return None
     repo_cache = snapshot.parent.parent  # .../models--org--name
@@ -83,16 +106,17 @@ def _complete_local_snapshot(snapshot_download, repo: str) -> str | None:
     return local
 
 
-def _fetch(snapshot_download, repo: str) -> str:
+def _fetch(snapshot_download, repo: str, recorded: str | None = None) -> tuple[str, bool]:
+    """Download repo; returns (local path, fetched online)."""
     # No resume_download argument: resuming is the default, and huggingface_hub
     # 2.x rejects the argument outright.
     try:
-        return snapshot_download(repo_id=repo)
+        return snapshot_download(repo_id=repo), True
     except Exception as exc:  # noqa: BLE001 - turned into a message below
-        cached = _complete_local_snapshot(snapshot_download, repo)
+        cached = _complete_local_snapshot(snapshot_download, repo, recorded)
         if cached is not None:
             print(f"Could not check {repo} online; using the copy already downloaded.", flush=True)
-            return cached
+            return cached, False
         if _looks_like_network_error(exc):
             raise DownloadError(
                 "Could not reach Hugging Face to download the speech models. "
@@ -111,14 +135,19 @@ def download(config_path: str) -> dict[str, str]:
 
     from huggingface_hub import snapshot_download
 
+    record_path = DataFolder(config.data_path).downloads_record_path
+    record = _load_record(record_path)
     revisions: dict[str, str] = {}
     for name, repo_of in REPOS.items():
         repo = repo_of(config)
         print(f"Downloading {name} ({repo})…", flush=True)
-        local = _fetch(snapshot_download, repo)
+        local, online = _fetch(snapshot_download, repo, record.get(repo))
         revision = _revision_from_snapshot(local)
         if revision:
             revisions[name] = revision
+            if online and record.get(repo) != revision:
+                record[repo] = revision
+                _save_record(record_path, record)
         print(f"Done {name}.", flush=True)
 
     print(f"Models ready: {', '.join(revisions) or 'none resolved'}", flush=True)

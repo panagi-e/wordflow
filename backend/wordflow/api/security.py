@@ -48,12 +48,17 @@ def ensure_api_token(path: Path) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     token = secrets.token_hex(32)
     tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # A stale tmp file (from a crash) could carry a looser mode, or be a symlink
+    # planted elsewhere; remove it and create a fresh file exclusively, so the
+    # token is only ever written to a new 0600 file.
+    tmp.unlink(missing_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp, flags, 0o600)
     try:
+        os.fchmod(fd, 0o600)  # the umask cannot loosen it, but be explicit
         os.write(fd, (token + "\n").encode("ascii"))
     finally:
         os.close(fd)
-    os.chmod(tmp, 0o600)
     os.replace(tmp, path)
     return token
 

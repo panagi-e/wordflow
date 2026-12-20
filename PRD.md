@@ -204,6 +204,8 @@ that future:
   models). Verifiable by running with networking off after setup.
 - Audio never persisted beyond transcription (unless debug toggle on). Text history is local,
   encrypted at rest via FileVault, per the Polenta model.
+- Exception: the audio of a dictation whose transcription failed is kept, with its failed
+  History entry, until it is re-transcribed or the entry is deleted (or ages out with it).
 - No analytics, no accounts, no telemetry.
 
 ## Architecture (Polenta pattern)

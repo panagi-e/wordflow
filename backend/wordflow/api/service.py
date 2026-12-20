@@ -119,18 +119,40 @@ def run_dictation(
     )
 
 
+class RetranscribeError(Exception):
+    """The model could not re-transcribe kept audio. The history row and its
+    audio are left exactly as they were, so the user can try again."""
+
+
 def retranscribe(
-    *, conn, data: DataFolder, manager: ModelManager, pipeline: Pipeline,
+    *, conn, data: DataFolder, config: Config, manager: ModelManager, pipeline: Pipeline,
     row: dict, model: str | None = None,
 ) -> DictationOutcome:
     """Re-run a kept dictation's audio, optionally on a different model (e.g.
-    Whisper), update its history entry, and return the new text."""
+    Whisper), update its history entry, and return the new text.
+
+    Raises RetranscribeError when the model fails. When the model hears nothing,
+    the row (and, for a failed dictation, its status and audio) is left as it
+    was and the outcome reports nothing_heard."""
     from wordflow.asr.audio import decode_wav_file
 
     samples, rate = decode_wav_file(row["audio_path"])
     name = model or manager.active_model
-    raw = manager.transcribe_on(name, samples, rate).strip()
-    result = pipeline.run(raw, build_context(data))
+    try:
+        raw = manager.transcribe_on(name, samples, rate).strip()
+    except Exception as exc:  # noqa: BLE001 - reported to the caller; audio kept
+        log.exception("re-transcription failed; keeping the audio")
+        raise RetranscribeError(f"{type(exc).__name__}: {exc}"[:300]) from exc
+    if not raw:
+        return DictationOutcome(
+            dictation_id=row["id"], raw="", text="", nothing_heard=True, flags=[],
+            failed=row.get("status") == history.STATUS_FAILED,
+        )
+    try:
+        result = pipeline.run(raw, build_context(data))
+    except Exception:  # noqa: BLE001 - same fallback as run_dictation
+        log.exception("cleanup failed; using the raw transcript")
+        result = CleanupResult(text=raw, raw=raw)
     conn.execute(
         "UPDATE dictations SET raw_text = ?, cleaned_text = ?, char_count = ?, model = ?, "
         "status = ? WHERE id = ?",
@@ -140,7 +162,7 @@ def retranscribe(
     if row.get("status") == history.STATUS_FAILED:
         # The audio was kept only because the first attempt failed. Now that the
         # text is safe, drop it unless the user opted in to keeping audio.
-        if not bool(settings_store.get(conn, "keep_audio", False)):
+        if not bool(settings_store.get(conn, "keep_audio", config.keep_audio)):
             Path(row["audio_path"]).unlink(missing_ok=True)
             conn.execute("UPDATE dictations SET audio_path = NULL WHERE id = ?", (row["id"],))
             conn.commit()
@@ -148,16 +170,19 @@ def retranscribe(
             history.prune_kept_audio(conn, KEEP_AUDIO_LAST)
     return DictationOutcome(
         dictation_id=row["id"], raw=raw, text=result.text,
-        nothing_heard=not raw, flags=result.flags,
+        nothing_heard=False, flags=result.flags,
     )
 
 
 def _persist_audio(data: DataFolder, audio_base64: str) -> str:
     import base64
+    import uuid
 
     data.audio_dir.mkdir(parents=True, exist_ok=True)
     from wordflow.storage.db import utcnow
 
-    path = data.audio_dir / f"{utcnow().replace(':', '-')}.wav"
+    # The timestamp has one-second resolution, so a random suffix keeps two
+    # dictations in the same second (e.g. two quick failures) from colliding.
+    path = data.audio_dir / f"{utcnow().replace(':', '-')}-{uuid.uuid4().hex[:8]}.wav"
     path.write_bytes(base64.b64decode(audio_base64))
     return str(path)

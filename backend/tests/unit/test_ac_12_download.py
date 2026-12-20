@@ -68,6 +68,11 @@ def test_ac_12_2_b_offline_gives_a_plain_message_not_a_traceback(monkeypatch, co
 
 
 def test_ac_12_2_c_offline_with_complete_cache_succeeds(monkeypatch, tmp_path, config_path):
+    # A first run completes online and records what it downloaded...
+    _install_fake_hub(monkeypatch, lambda *, repo_id, **kw: _snapshot(tmp_path, repo_id))
+    assert dl.main(["download", config_path]) == 0
+
+    # ...so a re-run offline can trust the cached copy.
     def snapshot_download(*, repo_id, local_files_only=False, **kwargs):
         if local_files_only:
             return _snapshot(tmp_path, repo_id)
@@ -77,7 +82,45 @@ def test_ac_12_2_c_offline_with_complete_cache_succeeds(monkeypatch, tmp_path, c
     assert dl.main(["download", config_path]) == 0
 
 
+def test_ac_12_2_f_offline_with_unrecorded_snapshot_fails(monkeypatch, tmp_path, config_path, capsys):
+    # A snapshot left by an interrupted download (no .incomplete blobs, but
+    # files missing) was never recorded as complete, so it is not trusted.
+    def snapshot_download(*, repo_id, local_files_only=False, **kwargs):
+        if local_files_only:
+            return _snapshot(tmp_path, repo_id)
+        raise ConnectError("offline")
+
+    _install_fake_hub(monkeypatch, snapshot_download)
+    assert dl.main(["download", config_path]) == 1
+    assert "Could not reach Hugging Face" in capsys.readouterr().err
+
+
+def test_ac_12_2_g_offline_with_a_different_revision_fails(monkeypatch, tmp_path, config_path, capsys):
+    record = tmp_path / "data" / "models.downloaded.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({
+        "mlx-community/parakeet-tdt-0.6b-v2": "other",
+        "mlx-community/whisper-large-v3-turbo": "other",
+    }))
+
+    def snapshot_download(*, repo_id, local_files_only=False, **kwargs):
+        if local_files_only:
+            return _snapshot(tmp_path, repo_id)
+        raise ConnectError("offline")
+
+    _install_fake_hub(monkeypatch, snapshot_download)
+    assert dl.main(["download", config_path]) == 1
+
+
 def test_ac_12_2_d_offline_with_partial_cache_fails(monkeypatch, tmp_path, config_path, capsys):
+    # Even a recorded revision is refused while partial blobs remain.
+    record = tmp_path / "data" / "models.downloaded.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({
+        "mlx-community/parakeet-tdt-0.6b-v2": "abc123",
+        "mlx-community/whisper-large-v3-turbo": "abc123",
+    }))
+
     def snapshot_download(*, repo_id, local_files_only=False, **kwargs):
         if local_files_only:
             snap = _snapshot(tmp_path, repo_id)
