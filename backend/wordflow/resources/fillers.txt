@@ -1,10 +1,16 @@
 # WordFlow default filler list. One filler per line; lines starting with # are
 # comments. This list is copied into data/fillers.txt on first run and is
 # editable from Settings. Kept deliberately conservative so real words are
-# never stripped. "you know" is removed only as a standalone interjection.
+# never stripped. Hesitation sounds (um, uh, er, ...) are removed anywhere.
+# Multi-word phrases ("you know", "I mean") and words that are also real words
+# (like, so, well, right, okay, ...) are removed only as a comma-delimited
+# interjection ("It is, you know, fast" or "I mean, it works"), never
+# mid-sentence ("Do you know where it is?" is left alone).
 um
 uh
 er
 erm
 uhm
+hmm
 you know
+I mean

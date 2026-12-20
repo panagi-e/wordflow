@@ -63,10 +63,34 @@ def state(conn, data, config, manager) -> AppState:
 
 
 @pytest.fixture
-def client(state: AppState):
+def api_token(data: DataFolder) -> str:
+    from wordflow.api.security import ensure_api_token
+
+    return ensure_api_token(data.api_token_path)
+
+
+@pytest.fixture
+def base_url(config) -> str:
+    """The loopback address the backend checks the Host header against."""
+    return f"http://127.0.0.1:{config.backend_port}"
+
+
+@pytest.fixture
+def client(state: AppState, api_token: str, base_url: str):
+    """A client that talks to the API the way the app does: loopback Host and
+    the shared token on every request."""
     from fastapi.testclient import TestClient
 
-    return TestClient(create_app(state))
+    return TestClient(create_app(state), base_url=base_url,
+                      headers={"X-WordFlow-Token": api_token})
+
+
+@pytest.fixture
+def anon_client(state: AppState, api_token: str, base_url: str):
+    """A client on the loopback Host that sends no token, for the access tests."""
+    from fastapi.testclient import TestClient
+
+    return TestClient(create_app(state), base_url=base_url)
 
 
 def make_wav_base64(samples: np.ndarray, rate: int = 16_000) -> str:

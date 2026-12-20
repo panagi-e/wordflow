@@ -68,7 +68,10 @@ vault (AC-10.3). FileVault provides encryption at rest.
   runtime/                 provisioned Python (per-Mac, not portable)
     python/                standalone CPython 3.11 fetched by uv
     venv/                  the backend virtualenv
-    .provisioned          marker holding runtimeVersion; written only on a complete run
+    .provisioned          marker: runtimeVersion, app version, bundled-backend digest;
+                           written only on a complete, verified run
+  .models-ready            written only after the speech models downloaded completely
+  unsent-recordings/       WAVs the backend never received, resent when it is back
   data/                    THE PORTABLE FOLDER — copy this between Macs (AC-12.5)
     index.sqlite           history and dictionary-link store (WAL)
     config.json            backend config (below)
@@ -91,8 +94,16 @@ Copied from Polenta's proven mechanism (its AC-3.1-e), adapted to the WordFlow l
 - On first run the app provisions the backend into `runtime/`: a bundled `uv` binary fetches
   a standalone CPython 3.11 into `runtime/python`, creates `runtime/venv`, and installs the
   backend package that ships inside the app bundle at `Contents/Resources/backend` with its
-  MLX extras. A `.provisioned` marker holding `runtimeVersion` is written only after a
-  complete run, so a partial install is always detected and run over.
+  MLX extras, at exactly the versions in the bundled `uv.lock` (`uv sync --frozen --no-dev
+  --extra models --no-editable` with `UV_PROJECT_ENVIRONMENT=runtime/venv`). A `.provisioned`
+  marker is written only after a complete run whose import check (backend plus fastapi,
+  uvicorn, huggingface_hub, parakeet_mlx, mlx_whisper) passed, and removed at the start of
+  every run, so a partial install is always detected and run over. Its content is
+  `provisioningMarker(appVersion:backendFingerprint:)`: `runtimeVersion`, the bundle's
+  `CFBundleShortVersionString` and a SHA-256 digest of `Contents/Resources/backend`, so an
+  app update re-provisions (AC-12.1-c). On launch the app boots the backend only when that
+  marker matches, the venv interpreter exists, and `.models-ready` exists; otherwise it shows
+  setup, and resumes it straight away when a previous install exists.
 - `RuntimeInstalling` is a protocol with `fetchPython`, `createEnvironment`,
   `installDependencies`, `verifyBackendStarts`; the real implementation shells out to the
   bundled uv, and tests inject a fake to drive every outcome without a network. `Provisioner`
@@ -111,16 +122,21 @@ The hotkey is the highest-risk subsystem. It is a `CGEventTap` on keyDown, keyUp
 flagsChanged, not Carbon's `RegisterEventHotKey` (which cannot register a bare key or a lone
 modifier).
 
-**The default trigger is Right Control (a modifier), not §.** Hardware testing found that when
+**The default trigger is Right Option (a modifier), not §.** Hardware testing found that when
 another app holds macOS secure input — which happens often and can get stuck on a dead process
 — the system suppresses *character* key events (§, letters) from event taps but still delivers
 *modifier* flagsChanged events. A character-key hotkey therefore goes silently dead whenever
 any app has a password box open, while a modifier hotkey keeps working. (This is why Wispr
-Flow's Fn key works in that state and a § key would not.) So the default is **hold Right
-Control** to talk, detected via flagsChanged (right-control device mask `0x2000`); §, F5, Right
-⌘, and fn remain selectable in Settings, with § only usable while secure input is off. A
+Flow's Fn key works in that state and a § key would not.) So the default is a modifier.
+It was Right Control, but MacBook built-in keyboards have no Right Control, so the default is
+now **hold Right Option** (keycode 61) to talk, detected via flagsChanged (right-option device
+mask `0x40`), which every Mac keyboard has. Right Control (mask `0x2000`), §, F5, Right ⌘, and
+fn remain selectable in Settings, with § only usable while secure input is off; a saved choice
+(raw value in UserDefaults `hotkeyKind`) is always kept, only the fallback changed. A
 character-key hotkey is still swallowed while active so it never types; a modifier hotkey is
-passed through (holding it alone does nothing else).
+passed through (holding it alone does nothing else). Because Option also types characters
+(⌥3 is # on UK layouts) and every modifier drives shortcuts, any other key pressed while the
+modifier hotkey is held cancels that capture (as Esc would) and its release is ignored.
 
 - **Tap**: an active (not listen-only) `CGEventTap` at `kCGSessionEventTapLocation`, on
   `keyDown`, `keyUp`, and `flagsChanged`. Active taps that consume events need the
@@ -234,7 +250,9 @@ app:
 - **Trailing newline** is always stripped from inserted text, so dictating into Terminal never
   executes it (AC-4.7). History keeps the untrimmed cleaned text.
 - Every dictation lands in History regardless of insertion outcome, so a swallowed paste is
-  recoverable (AC-4.6).
+  recoverable (AC-4.6); `inserted` is set only when the paste actually happened. A failed
+  transcription is kept as a `failed` entry with its audio, and a recording the backend never
+  received is kept by the app and resent (AC-6.7). The pill only says "in History" when it is.
 
 ## Back-to-back dictations and ordering
 
@@ -306,8 +324,11 @@ Pinned order (AC-3.5-a) — the PRD order:
 1. `punctuation` — light normalisation of the model's already-punctuated, already-capitalised
    output: trim, collapse runs of whitespace, ensure the first letter is capitalised and the
    text ends with terminal punctuation. Never rewrites words.
-2. `filler` — strips a conservative, editable list (`um`, `uh`, `er`, `erm`, and `you know` as
-   an interjection) from `fillers.txt`, preserving sentence structure (AC-3.1).
+2. `filler` — strips a conservative, editable list from `fillers.txt`, preserving sentence
+   structure and meaning (AC-3.1). Hesitation sounds (`um`, `uh`, `er`, `erm`, `hmm`) go
+   anywhere; multi-word phrases (`you know`, `I mean`) and ambiguous real words (`like`,
+   `so`, `well`, ...) go only as an interjection: at a clause start followed by a comma, or
+   after a comma followed by a comma, clause punctuation or the end (AC-3.1-d).
 3. `dictionary` — the personal-dictionary correction pass; its replacements are marked
    protected (AC-3.5-b).
 4. `british` — the em-dash-free American-to-British conversion (`convert_to_british`), skipping
@@ -347,7 +368,10 @@ Migration 1 (the P1 schema, extended through P2/P3 by append-only migrations):
 - `dictations(id INTEGER PK, created_at TEXT, target_app TEXT, target_bundle_id TEXT,
   model TEXT, raw_text TEXT, cleaned_text TEXT, char_count INTEGER, inserted INTEGER,
   audio_path TEXT)` — `raw_text` is the model output before cleanup, `cleaned_text` the final
-  inserted text (AC-6.1). `audio_path` is set only when keep-audio is on (AC-6.4-b).
+  inserted text (AC-6.1). `audio_path` is set only when keep-audio is on (AC-6.4-b), or when
+  transcription failed. Migration 3 adds `status TEXT NOT NULL DEFAULT 'ok'`: `failed`
+  marks a dictation the model could not transcribe, recorded with empty text and its audio
+  kept (never pruned) so it can be re-transcribed (AC-6.7).
 - `dictionary_entries(id INTEGER PK, canonical TEXT, hints TEXT, enabled INTEGER,
   created_at TEXT, source_dictation_id INTEGER REFERENCES dictations(id))` — mirrors
   `dictionary.txt`; the file is the source of truth and this table carries the link
@@ -357,7 +381,7 @@ Migration 1 (the P1 schema, extended through P2/P3 by append-only migrations):
   tunes them without rewriting config.json (Polenta's pattern).
 
 Only completed dictations are recorded; cancelled (Esc) and silently-discarded taps write
-nothing (AC-6.1-b). Search is a `LIKE` over `cleaned_text` and `raw_text` (AC-6.2).
+nothing (AC-6.1-b). A failed transcription is recorded as a `failed` entry, not dropped. Search is a `LIKE` over `cleaned_text` and `raw_text` (AC-6.2).
 
 ## config.json
 
@@ -390,8 +414,12 @@ and a fake engine.
 
 - `GET /health` → `{status, active_model, model_loaded, loading, queued, secure_input?}`.
 - `POST /transcribe` `{audio_base64, sample_rate, target_app, target_bundle_id, locked}` →
-  `{dictation_id, raw, text, nothing_heard}`. Runs the model then the cleanup pipeline, writes
-  history (unless `nothing_heard`), returns the text for the app to insert. FIFO worker.
+  `{dictation_id, raw, text, nothing_heard, flags, failed, error}`. Runs the model then the
+  cleanup pipeline, writes history (unless `nothing_heard`), returns the text for the app to
+  insert. FIFO worker. If the model raises, the audio is kept, a `failed` history entry is
+  written and the response carries `failed: true` plus a short `error` (AC-6.7). If the
+  request never gets an answer, the app keeps the WAV under `unsent-recordings/` and resends
+  it when the backend is ready.
 - `GET /history`, `GET /history?q=`, `GET /history/{id}`, `DELETE /history/{id}`,
   `POST /history/clear`.
 - `POST /history/{id}/correct` `{text}` → applies the edit, returns a dictionary-entry offer

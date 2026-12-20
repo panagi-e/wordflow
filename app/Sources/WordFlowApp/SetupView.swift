@@ -28,9 +28,19 @@ struct SetupView: View {
         switch model.setup {
         case .needsSetup:
             VStack(alignment: .leading, spacing: 12) {
-                Text("Ready to set up. This takes a minute or two.")
-                Button("Set up WordFlow") { model.runSetup() }
-                    .buttonStyle(.borderedProminent)
+                if AppModel.hasPreviousInstall() {
+                    // An earlier setup was interrupted, or the app was updated
+                    // and its backend needs reinstalling.
+                    Text("WordFlow needs to finish or update its setup. "
+                         + "It picks up where it stopped; this takes a minute or two.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Finish setup") { model.runSetup() }
+                        .buttonStyle(.borderedProminent)
+                } else {
+                    Text("Ready to set up. This takes a minute or two.")
+                    Button("Set up WordFlow") { model.runSetup() }
+                        .buttonStyle(.borderedProminent)
+                }
             }
         case .working(let step):
             HStack(spacing: 10) {

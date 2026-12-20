@@ -72,3 +72,40 @@ def test_ac_5_2_correct_offers_dictionary_entry(client, speech):
 def test_model_switch_validates(client):
     assert client.post("/model", json={"name": "whisper"}).status_code == 200
     assert client.post("/model", json={"name": "nonsense"}).status_code == 422
+
+
+def test_dictionary_entry_with_space_can_be_deleted(client):
+    client.post("/dictionary", json={"canonical": "New York", "hints": ["new york"]})
+    client.post("/dictionary", json={"canonical": "Claude Code", "hints": []})
+    # What a correct client sends: the space percent-encoded once.
+    assert client.delete("/dictionary/New%20York").json() == {"deleted": True}
+    # The query form, for any spelling.
+    assert client.delete("/dictionary", params={"canonical": "Claude Code"}).json() == {"deleted": True}
+    assert client.get("/dictionary").json() == []
+
+
+def test_dictionary_entry_with_slash_and_plus_can_be_deleted(client):
+    client.post("/dictionary", json={"canonical": "TCP/IP", "hints": []})
+    client.post("/dictionary", json={"canonical": "C++", "hints": []})
+    assert client.delete("/dictionary/TCP%2FIP").json() == {"deleted": True}
+    assert client.delete("/dictionary/C%2B%2B").json() == {"deleted": True}
+    assert client.get("/dictionary").json() == []
+
+
+def test_history_search_over_api(client, conn):
+    from wordflow.history import store as history
+
+    history.create_dictation(conn, model="parakeet", raw_text="hello world",
+                             cleaned_text="Hello world.")
+    history.create_dictation(conn, model="parakeet", raw_text="buy milk",
+                             cleaned_text="Buy milk.")
+    history.create_dictation(conn, model="parakeet", raw_text="100 percent",
+                             cleaned_text="100% sure.")
+    found = client.get("/history", params={"q": "hello world"}).json()
+    assert [r["cleaned_text"] for r in found] == ["Hello world."]
+    assert client.get("/history?q=hello%20world").json() == found
+    assert [r["cleaned_text"] for r in client.get("/history", params={"q": "MILK"}).json()] == ["Buy milk."]
+    # LIKE wildcards in the query are matched literally.
+    assert [r["cleaned_text"] for r in client.get("/history", params={"q": "%"}).json()] == ["100% sure."]
+    assert client.get("/history", params={"q": "_"}).json() == []
+    assert len(client.get("/history").json()) == 3

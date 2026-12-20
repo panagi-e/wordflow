@@ -14,6 +14,8 @@ struct DictationDataView: View {
     @State private var newCanonical = ""
     @State private var newHint = ""
     @State private var correctionOffer: (dictationID: Int, heard: String, corrected: String)?
+    /// The outcome of the last re-transcribe, shown above the list.
+    @State private var historyNotice: String?
 
     var body: some View {
         HSplitView {
@@ -43,15 +45,27 @@ struct DictationDataView: View {
             TextField("Search", text: $search)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { Task { await reload() } }
+            if let historyNotice {
+                Text(historyNotice).font(.caption).foregroundStyle(.secondary)
+            }
             List(history) { entry in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.cleaned_text).lineLimit(3)
+                    if entry.isFailed {
+                        Text("Transcription failed. The recording is kept: re-transcribe it.")
+                            .lineLimit(3).foregroundStyle(.orange)
+                    } else {
+                        Text(entry.cleaned_text).lineLimit(3)
+                    }
                     HStack(spacing: 8) {
                         Text(entry.target_app ?? "Unknown app").font(.caption).foregroundStyle(.secondary)
                         Text(entry.model).font(.caption).foregroundStyle(.secondary)
                         Spacer()
-                        Button("Copy") { copy(entry.cleaned_text) }
-                        Button("Correct") { correct(entry) }
+                        if entry.isFailed {
+                            Button("Re-transcribe") { retranscribe(entry) }
+                        } else {
+                            Button("Copy") { copy(entry.cleaned_text) }
+                            Button("Correct") { correct(entry) }
+                        }
                         Button("Delete") { Task { try? await model.client.deleteHistory(entry.id); await reload() } }
                     }
                     .buttonStyle(.link)
@@ -61,6 +75,32 @@ struct DictationDataView: View {
         }
         .frame(minWidth: 320)
         .padding(8)
+    }
+
+    /// Re-run a failed dictation's kept audio; on success the entry fills in
+    /// with its text (and the text is copied, ready to paste). When the model
+    /// fails (503) or hears nothing, the backend leaves the entry failed with
+    /// its recording kept, and the reason is shown.
+    private func retranscribe(_ entry: HistoryEntry) {
+        historyNotice = "Re-transcribing…"
+        Task {
+            do {
+                let result = try await model.client.retranscribe(entry.id, model: nil)
+                let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if result.nothing_heard == true || text.isEmpty {
+                    historyNotice = "Nothing heard. The recording is kept."
+                } else {
+                    copy(text)
+                    historyNotice = "Re-transcribed and copied to the clipboard."
+                }
+            } catch let error as BackendHTTPError {
+                historyNotice = error.detail.map { "Could not re-transcribe: \($0). The recording is kept." }
+                    ?? "Could not re-transcribe (backend error \(error.status)). The recording is kept."
+            } catch {
+                historyNotice = "Could not reach the backend. The recording is kept."
+            }
+            await reload()
+        }
     }
 
     private func correct(_ entry: HistoryEntry) {

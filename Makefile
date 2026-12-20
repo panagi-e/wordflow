@@ -19,11 +19,15 @@ run:
 gate-backend:
 	cd backend && uv run pytest -q -m "not pipeline and not manual"
 
-# On a machine with only the Command Line Tools, Testing.framework lives in a
-# directory SwiftPM does not search by default. With full Xcode installed the
-# directory is absent and the flags collapse to nothing.
-CLT_FRAMEWORKS := /Library/Developer/CommandLineTools/Library/Developer/Frameworks
-SWIFT_TEST_FLAGS := $(shell test -d $(CLT_FRAMEWORKS) && echo "-Xswiftc -F -Xswiftc $(CLT_FRAMEWORKS) -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays -Xlinker -F -Xlinker $(CLT_FRAMEWORKS) -Xlinker -rpath -Xlinker $(CLT_FRAMEWORKS)")
+# When the active developer directory is the Command Line Tools, Testing.framework
+# lives in a directory SwiftPM does not search by default. When full Xcode is
+# selected (xcode-select -s, as on CI) the flags collapse to nothing: the CLT
+# directory can exist alongside Xcode, and mixing its Testing.framework with
+# Xcode's compiler would break the build. The app target itself (SwiftUI
+# macros) needs full Xcode to build at all.
+CLT_DIR := /Library/Developer/CommandLineTools
+CLT_FRAMEWORKS := $(CLT_DIR)/Library/Developer/Frameworks
+SWIFT_TEST_FLAGS := $(shell test "$$(xcode-select -p 2>/dev/null)" = "$(CLT_DIR)" && test -d $(CLT_FRAMEWORKS) && echo "-Xswiftc -F -Xswiftc $(CLT_FRAMEWORKS) -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays -Xlinker -F -Xlinker $(CLT_FRAMEWORKS) -Xlinker -rpath -Xlinker $(CLT_FRAMEWORKS)")
 
 gate-app:
 	cd app && swift test $(SWIFT_TEST_FLAGS)

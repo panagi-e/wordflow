@@ -12,6 +12,9 @@ struct MenuContent: View {
 
     var body: some View {
         Text(model.backendSummary)
+        if model.setup != .ready {
+            Button("Finish setting up WordFlow…") { model.showSetup() }
+        }
         if let message = controller.statusMessage {
             Text(message)
         }
@@ -25,6 +28,14 @@ struct MenuContent: View {
             controller.toggleDictate()
         }
         .keyboardShortcut("d")
+
+        if controller.unsentCount > 0 {
+            Button(controller.unsentCount == 1
+                   ? "Send 1 unsent dictation (copies to clipboard)"
+                   : "Send \(controller.unsentCount) unsent dictations (copies to clipboard)") {
+                controller.resendUnsent(copyToClipboard: true)
+            }
+        }
 
         Menu("Recover last dictation") {
             Button("Re-transcribe (copies to clipboard)") { controller.reTranscribeLast(model: nil) }

@@ -1220,7 +1220,7 @@ wheels = [
 
 [[package]]
 name = "wordflow"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
@@ -1246,10 +1246,10 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.111" },
-    { name = "huggingface-hub", marker = "extra == 'models'", specifier = ">=0.24" },
-    { name = "mlx-whisper", marker = "extra == 'models'", specifier = ">=0.4" },
+    { name = "huggingface-hub", marker = "extra == 'models'", specifier = ">=0.24,<2" },
+    { name = "mlx-whisper", marker = "extra == 'models'", specifier = ">=0.4,<0.5" },
     { name = "numpy", specifier = ">=1.26" },
-    { name = "parakeet-mlx", marker = "extra == 'models'", specifier = ">=0.2" },
+    { name = "parakeet-mlx", marker = "extra == 'models'", specifier = ">=0.2,<0.6" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "spylls", specifier = ">=0.1.7" },
     { name = "uvicorn", specifier = ">=0.30" },

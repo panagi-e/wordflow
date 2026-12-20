@@ -1,0 +1,96 @@
+# Reusable macOS build: the fast gate (backend pytest + Swift Testing), then the
+# ad-hoc-signed app bundle and drag-to-install DMG, uploaded as an artifact.
+# Called by ci.yml (every push / PR) and release.yml (tags).
+name: build
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Version to stamp into Info.plist (e.g. 0.2.0). Empty keeps the plist's values."
+        type: string
+        default: ""
+      artifact-name:
+        description: "Name of the uploaded DMG artifact."
+        type: string
+        default: WordFlow-dmg
+      retention-days:
+        type: number
+        default: 14
+
+permissions:
+  contents: read
+
+env:
+  # Full Xcode is required: SwiftUI macros (@State etc.) do not build with the
+  # Command Line Tools alone, and Package.swift needs swift-tools-version 6.0.
+  XCODE_VERSION: "^16.0"
+
+jobs:
+  macos:
+    name: gate + dmg (macOS arm64)
+    # Apple Silicon runner: the app and its bundled uv must be arm64.
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: ${{ env.XCODE_VERSION }}
+
+      - name: Toolchain info
+        run: |
+          uname -m
+          sw_vers
+          xcode-select -p
+          xcodebuild -version
+          swift --version
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Check uv is arm64
+        run: |
+          which uv
+          uv --version
+          file "$(command -v uv)"
+          grep -qw arm64 <<<"$(lipo -archs "$(command -v uv)")"
+
+      - name: Fast gate (backend pytest + swift test)
+        run: make gate
+
+      - name: Build app and DMG (ad-hoc signed)
+        env:
+          # "-" forces ad-hoc signing without consulting the keychain, so the
+          # build never waits on a keychain prompt.
+          SIGNING_IDENTITY: "-"
+          # Fail rather than ship a bundle that cannot provision its backend.
+          REQUIRE_UV: "1"
+          WORDFLOW_VERSION: ${{ inputs.version }}
+        run: make dmg
+
+      - name: Inspect bundle and DMG
+        run: |
+          APP=dist/WordFlow.app
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist"
+          lipo -archs "$APP/Contents/MacOS/WordFlowApp"
+          lipo -archs "$APP/Contents/Resources/uv"
+          codesign -dv --verbose=2 "$APP" 2>&1
+          codesign --verify --strict --verbose=2 "$APP"
+          hdiutil verify dist/WordFlow.dmg
+          ls -lh dist/WordFlow.dmg
+          shasum -a 256 dist/WordFlow.dmg
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: dist/WordFlow.dmg
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention-days }}

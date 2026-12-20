@@ -15,7 +15,15 @@ def _ctx(fillers=None, entries=None):
     return CleanupContext(fillers=fillers or [], dict_entries=entries or [])
 
 
-DEFAULT_FILLERS = ["um", "uh", "er", "erm", "uhm", "you know"]
+def _bundled_fillers() -> list[str]:
+    from pathlib import Path
+    import wordflow
+    path = Path(wordflow.__file__).resolve().parent / "resources" / "fillers.txt"
+    return [ln.strip() for ln in path.read_text().splitlines()
+            if ln.strip() and not ln.strip().startswith("#")]
+
+
+DEFAULT_FILLERS = _bundled_fillers()
 
 
 def test_ac_3_1_a_fillers_removed(fixtures_dir):
@@ -39,6 +47,60 @@ def test_ac_3_1_c_editable_filler_list():
     doc_stripped = FillerStage().apply(
         CleanupDoc.of("this is basically fine"), _ctx(fillers=["basically"]))
     assert "basically" not in doc_stripped.text
+
+
+def test_ac_3_1_d_ambiguous_fillers_never_change_meaning(fixtures_dir):
+    # Multi-word fillers and real words ("you know", "I mean", "like", "so",
+    # "well") are only stripped as comma-delimited interjections, so questions
+    # and ordinary sentences keep every word.
+    cases = json.loads((fixtures_dir / "cleanup" / "cleanup_cases.json").read_text())
+    pipe = Pipeline(default_stages(), {"british": False})
+    fillers = DEFAULT_FILLERS + ["like", "so", "well"]
+    for case in cases["filler_kept"]:
+        result = pipe.run(case["raw"], _ctx(fillers=fillers))
+        assert result.text == case["expected"], case
+
+
+def test_ac_3_1_d_ambiguous_filler_runs(fixtures_dir):
+    # Runs of interjections with like/so/well added: a sentence of nothing but
+    # fillers disappears entirely, and the next real word is capitalised.
+    cases = json.loads((fixtures_dir / "cleanup" / "cleanup_cases.json").read_text())
+    pipe = Pipeline(default_stages(), {"british": False})
+    fillers = DEFAULT_FILLERS + ["like", "so", "well"]
+    for case in cases["filler_ambiguous"]:
+        result = pipe.run(case["raw"], _ctx(fillers=fillers))
+        assert result.text == case["expected"], case
+
+
+def test_ac_3_1_d_ambiguous_fillers_stripped_as_interjections():
+    stage = FillerStage()
+    ctx = _ctx(fillers=["um", "you know", "I mean", "like", "so", "well"])
+    cases = {
+        "It was, like, huge.": "It was, huge.",
+        "Like, I said no.": "I said no.",
+        "So, what now?": "What now?",
+        "Well, maybe.": "Maybe.",
+        "Done. You know, it works.": "Done. It works.",
+        "It is fine, I mean.": "It is fine.",
+        "Do you know where the file is?": "Do you know where the file is?",
+        "Let me know if you know the answer.": "Let me know if you know the answer.",
+        "I like it, so that is that.": "I like it, so that is that.",
+        "Well done.": "Well done.",
+        "You know.": "You know.",
+    }
+    for raw, expected in cases.items():
+        assert stage.apply(CleanupDoc.of(raw), ctx).text == expected, raw
+
+
+def test_ac_3_1_d_hesitation_stripped_anywhere():
+    stage = FillerStage()
+    ctx = _ctx(fillers=DEFAULT_FILLERS)
+    assert stage.apply(CleanupDoc.of("Hmm. Let me think"), ctx).text == "Let me think"
+    assert stage.apply(CleanupDoc.of("The plan is um, ready"), ctx).text == "The plan is ready"
+    assert stage.apply(CleanupDoc.of("Is it um?"), ctx).text == "Is it?"
+    # Fillers never match inside a word.
+    assert stage.apply(CleanupDoc.of("The error was umbrella-shaped"), ctx).text == \
+        "The error was umbrella-shaped"
 
 
 def test_ac_3_2_a_american_to_british(fixtures_dir):

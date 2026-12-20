@@ -31,6 +31,17 @@ class DataFolder:
         return self.root / "fillers.txt"
 
     @property
+    def api_token_path(self) -> Path:
+        """The shared secret local clients send as X-WordFlow-Token (mode 0600)."""
+        return self.root / "api_token"
+
+    @property
+    def downloads_record_path(self) -> Path:
+        """Repo id to commit revision for every model download that finished
+        online; the downloader trusts a cached copy offline only if listed here."""
+        return self.root / "models.downloaded.json"
+
+    @property
     def logs_dir(self) -> Path:
         return self.root / "logs"
 

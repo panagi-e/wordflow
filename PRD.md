@@ -48,11 +48,13 @@ macOS 14.4+, Apple Silicon (same as Polenta).
 
 ### Hotkey
 
-- Default: hold **§** (top-left on ISO/UK keyboards). While dictation is active the app's
-  event tap swallows the key, so it never types a character; § with a modifier (⇧§, ⌥§, ⌘§)
-  passes through unchanged. To type a literal §, pause dictation from the menu bar.
-- On a keyboard without § (ANSI layouts), the default falls back to Right ⌘.
-- Configurable in settings to another key (e.g. Right ⌘, fn, F5).
+- Default: hold **Right Option** (⌥). Every Mac keyboard has it, including MacBook built-in
+  keyboards (which have no Right Control, the earlier default), and as a modifier it keeps
+  working while another app holds secure input, where a character key like § goes dead.
+  Pressing another key while holding it (a shortcut, or ⌥3 for #) cancels the capture.
+- Configurable in settings to another key (Right Control, Right ⌘, fn, §, F5). A saved choice
+  is kept across updates. With §, the app's event tap swallows the key while dictation is
+  active, so it never types a character; § with a modifier (⇧§, ⌥§, ⌘§) passes through.
 - Hold-to-talk and double-tap-to-lock both supported; behaviour mirrors Wispr Flow.
 
 ### Edge behaviour
@@ -75,7 +77,9 @@ macOS 14.4+, Apple Silicon (same as Polenta).
 - If no text field has focus, the transcript is placed on the clipboard and the pill says so.
 - Inserted text never carries a trailing newline, so dictating into a terminal never
   executes the text.
-- Every dictation also lands in History, so a swallowed paste is never lost.
+- Every dictation also lands in History, so a swallowed paste is never lost. A dictation
+  whose transcription fails is kept too (as a failed entry with its audio, or, if the backend
+  is unreachable, as an unsent recording the app sends later), so it can be re-transcribed.
 
 ## Speech-to-text
 
@@ -111,7 +115,9 @@ is inserted — but carry no latency guarantee.
 Applied in order, each pass individually toggleable in settings:
 
 1. Model punctuation and capitalisation (native to both models).
-2. Filler-word strip: um, uh, er, "you know" as an interjection — conservative list, editable.
+2. Filler-word strip: hesitation sounds (um, uh, er, hmm) anywhere; "you know", "I mean" and
+   any other phrase or real word in the list only as a comma-delimited interjection, never
+   mid-sentence ("Do you know where…" is untouched). Conservative list, editable.
 3. **Personal dictionary pass** (below). Words the dictionary corrects are protected from
    all later passes, so a taught spelling ("Center Parcs") is never re-corrected by the
    British pass.
@@ -198,6 +204,8 @@ that future:
   models). Verifiable by running with networking off after setup.
 - Audio never persisted beyond transcription (unless debug toggle on). Text history is local,
   encrypted at rest via FileVault, per the Polenta model.
+- Exception: the audio of a dictation whose transcription failed is kept, with its failed
+  History entry, until it is re-transcribed or the entry is deleted (or ages out with it).
 - No analytics, no accounts, no telemetry.
 
 ## Architecture (Polenta pattern)
@@ -259,10 +267,10 @@ Polenta's convention: tests are named by AC id, and criteria needing a real Mac 
 
 ## Risks
 
-- **§ as the hotkey** exists only on ISO (UK/European) keyboards; on ANSI layouts the
-  default falls back to Right ⌘. Because the key is swallowed by the app's own event tap
-  rather than a system setting, a crash automatically returns § to normal typing — there is
-  nothing to restore.
+- **The hotkey** must exist on every Mac keyboard: § exists only on ISO keyboards and Right
+  Control not on MacBook built-in keyboards, hence Right Option. Because a character hotkey
+  is swallowed by the app's own event tap rather than a system setting, a crash
+  automatically returns it to normal typing — there is nothing to restore.
 - **Mic start-up delay** (worst on Bluetooth mics) could clip the first word. Mitigation:
   the pill's explicit listening state tells the user when audio is flowing; the mic is
   opened per dictation rather than kept always-on, by design.

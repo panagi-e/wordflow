@@ -50,6 +50,7 @@ def main(config_path: str) -> None:
     import uvicorn
 
     from wordflow.api.app import AppState, create_app
+    from wordflow.api.security import ensure_api_token
     from wordflow.asr.manager import ModelManager
     from wordflow.asr.registry import build_engine
     from wordflow.cleanup.pipeline import default_pipeline
@@ -61,6 +62,9 @@ def main(config_path: str) -> None:
     data = DataFolder(data_root).ensure()
     configure_logging(data.logs_dir, config.log_level)
     conn = open_db(data.db_path)
+    # Created before the (slow) model warm-up so the app can read it as soon
+    # as possible; every endpoint but /health requires it.
+    api_token = ensure_api_token(data.api_token_path)
 
     import logging
 
@@ -86,6 +90,7 @@ def main(config_path: str) -> None:
 
     app = create_app(AppState(
         conn=conn, data=data, config=config, manager=manager, pipeline=default_pipeline(),
+        api_token=api_token,
     ))
     uvicorn.run(app, host="127.0.0.1", port=config.backend_port, log_config=None)
 

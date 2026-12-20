@@ -6,14 +6,19 @@ against a fake engine and a temporary data folder."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from pathlib import Path
-
 from wordflow.accuracy import harness
-from wordflow.api.service import cleanup_toggles, retranscribe, run_dictation
+from wordflow.api.security import LocalAccessMiddleware, ensure_api_token
+from wordflow.api.service import (
+    RetranscribeError,
+    cleanup_toggles,
+    retranscribe,
+    run_dictation,
+)
 from wordflow.asr.audio import decode_wav_base64
 from wordflow.asr.manager import ModelManager
 from wordflow.cleanup.pipeline import Pipeline
@@ -31,6 +36,9 @@ class AppState:
     config: Config
     manager: ModelManager
     pipeline: Pipeline
+    # The shared secret for X-WordFlow-Token; read or created from the data
+    # folder's api_token file when not given.
+    api_token: str | None = None
 
 
 class TranscribeRequest(BaseModel):
@@ -90,8 +98,10 @@ class AccuracyRequest(BaseModel):
 def create_app(state: AppState) -> FastAPI:
     app = FastAPI(title="WordFlow backend")
     conn, data, config = state.conn, state.data, state.config
+    token = state.api_token or ensure_api_token(data.api_token_path)
+    app.add_middleware(LocalAccessMiddleware, token=token, port=config.backend_port)
 
-    @app.get("/health")
+    @app.api_route("/health", methods=["GET", "HEAD"])
     def health() -> dict:
         return {
             "status": "ok",
@@ -114,6 +124,8 @@ def create_app(state: AppState) -> FastAPI:
             "text": outcome.text,
             "nothing_heard": outcome.nothing_heard,
             "flags": outcome.flags,
+            "failed": outcome.failed,
+            "error": outcome.error,
         }
 
     # --- History ---
@@ -155,10 +167,14 @@ def create_app(state: AppState) -> FastAPI:
     def _do_retranscribe(row: dict, model: str | None) -> dict:
         if not row.get("audio_path") or not Path(row["audio_path"]).exists():
             raise HTTPException(409, "no kept audio for this dictation to re-transcribe")
-        outcome = retranscribe(
-            conn=conn, data=data, manager=state.manager,
-            pipeline=Pipeline(state.pipeline.stages, cleanup_toggles(conn, config)),
-            row=row, model=model)
+        try:
+            outcome = retranscribe(
+                conn=conn, data=data, config=config, manager=state.manager,
+                pipeline=Pipeline(state.pipeline.stages, cleanup_toggles(conn, config)),
+                row=row, model=model)
+        except RetranscribeError as exc:
+            # The model is unavailable; the row and its audio are untouched.
+            raise HTTPException(503, f"the model could not re-transcribe this dictation ({exc})")
         return {"dictation_id": outcome.dictation_id, "raw": outcome.raw,
                 "text": outcome.text, "model": model or state.manager.active_model,
                 "nothing_heard": outcome.nothing_heard}
@@ -213,11 +229,21 @@ def create_app(state: AppState) -> FastAPI:
         dict_store.record_link(conn, entry.canonical, request.source_dictation_id, entry.hints)
         return {"canonical": entry.canonical, "hints": entry.hints}
 
-    @app.delete("/dictionary/{canonical}")
-    def delete_dictionary(canonical: str) -> dict:
+    def _delete_dictionary(canonical: str) -> dict:
         removed = dict_store.remove_entry(data.dictionary_path, canonical)
         dict_store.forget_link(conn, canonical)
         return {"deleted": removed}
+
+    @app.delete("/dictionary")
+    def delete_dictionary_by_query(canonical: str) -> dict:
+        """DELETE /dictionary?canonical=..., for entries whose spelling is
+        awkward in a path."""
+        return _delete_dictionary(canonical)
+
+    @app.delete("/dictionary/{canonical:path}")
+    def delete_dictionary(canonical: str) -> dict:
+        # `:path` so a percent-encoded "/" in an entry still routes here.
+        return _delete_dictionary(canonical)
 
     # --- Settings, cleanup, fillers, model ---
 

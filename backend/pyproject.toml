@@ -1,6 +1,6 @@
 [project]
 name = "wordflow"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local, private dictation backend for WordFlow"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.11,<3.12"
@@ -16,10 +16,14 @@ dependencies = [
 # The real speech-to-text models. Heavy, Apple Silicon only. Needed for the
 # [pipeline] tier at phase boundaries and in the installed app, never for the
 # fast gate, which injects a fake engine.
+# Upper bounds keep known-breaking majors out if anyone resolves without the
+# lock (the installed app installs exactly uv.lock): huggingface-hub 2.x dropped
+# arguments the downloader once used, and parakeet-mlx changes API between
+# minor versions.
 models = [
-    "parakeet-mlx>=0.2",
-    "mlx-whisper>=0.4",
-    "huggingface-hub>=0.24",
+    "parakeet-mlx>=0.2,<0.6",
+    "mlx-whisper>=0.4,<0.5",
+    "huggingface-hub>=0.24,<2",
 ]
 
 [dependency-groups]
